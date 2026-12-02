@@ -552,11 +552,6 @@ class hierarchical_likelihood(bilby.Likelihood):
         Evaluates and return the log-likelihood
         '''
 
-        # enable_cupy()
-        # self.injections.cupyfy()
-        # self.posterior_samples_dict.cupyfy()
-        # self.rate_model.cw=FlatLambdaCDM_wrap(2.)
-                
         #Update the rate model with the population parameters
         self.rate_model.update(**{key:self.parameters[key] for key in self.rate_model.population_parameters})
         # Update the sensitivity estimation with the new model
@@ -606,6 +601,8 @@ class hierarchical_likelihood(bilby.Likelihood):
             log_likeli = float(xp.nan_to_num(log_likeli))
             
         return float(cp2np(log_likeli))
+
+
 
 #LVK reviewed
 class hierarchical_likelihood_v1(bilby.Likelihood):

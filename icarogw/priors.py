@@ -1,4 +1,4 @@
-from .cupy_pal import cp2np, np2cp, get_module_array, get_module_array_scipy, iscupy, np, sn, check_bounds_1D, check_bounds_2D
+from .cupy_pal import cp2np, np2cp, get_module_array, get_module_array_scipy, iscupy, np, sn, check_bounds_1D, check_bounds_2D, _set_xp_and_dtype
 from .conversions import L2M, M2L
 import copy
 
@@ -564,7 +564,7 @@ class LowpassSmoothedProb(basic_1dimpdf):
         
         self.x_eval_gpu = np2cp(self.x_eval_cpu)
         self.cdf_numeric_gpu = np2cp(self.cdf_numeric_cpu)
-        
+
     def _log_pdf(self,x):
         '''
         Evaluates the log_pdf
@@ -611,15 +611,24 @@ class LowpassSmoothedProb(basic_1dimpdf):
         ravelled=xp.ravel(x)
         
         toret = xp.ones_like(ravelled)
-        toret[ravelled<self.bottom] = 0.        
-        toret[(ravelled>=self.bottom) & (ravelled<=(self.bottom+self.bottom_smooth))] = xp.interp(ravelled[(ravelled>=self.bottom) & (ravelled<=(self.bottom+self.bottom_smooth))]
-                           ,(x_eval[:-1:]+x_eval[1::])*0.5,cdf_numeric)
+        toret[ravelled<self.bottom] = 0.
+
+        toret[(ravelled>=self.bottom) & (ravelled<=(self.bottom+self.bottom_smooth))] = xp.interp(
+            ravelled[(ravelled>=self.bottom) & (ravelled<=(self.bottom+self.bottom_smooth))],
+            (x_eval[:-1:]+x_eval[1::])*0.5,
+            cdf_numeric
+        )
         # The line below might contain some log 0, which is automatically accounted for in python
-        toret[ravelled>=(self.bottom+self.bottom_smooth)]=(self.integral_now+self.origin_prob.cdf(
-        ravelled[ravelled>=(self.bottom+self.bottom_smooth)])-self.origin_prob.cdf(xp.array([self.bottom+self.bottom_smooth])))/self.norm
+        toret[ravelled >= (self.bottom + self.bottom_smooth)] = (
+            self.integral_now + 
+            self.origin_prob.cdf(
+                ravelled[ravelled >= (self.bottom + self.bottom_smooth)]
+            ) - 
+            self.origin_prob.cdf(xp.array([self.bottom + self.bottom_smooth]))
+        ) / self.norm
         
         return xp.log(toret).reshape(origin)
-    
+
 class LowpassSmoothedProbEvolving(basic_1dimpdf):
     def __init__(self,originprob,bottomsmooth):
         '''
@@ -1446,6 +1455,7 @@ class PowerLawTwoGaussians(basic_1dimpdf):
         g_part =self.TGlow.cdf(x)*self.lambdag*self.lambdaglow+self.TGhigh.cdf(x)*self.lambdag*(1-self.lambdaglow)
         return xp.log(pl_part+g_part)
 
+
 # LVK Reviewed
 class absL_PL_inM(basic_1dimpdf):
     
@@ -1810,6 +1820,10 @@ class GaussianLinear():
         return self.muz, self.sigmaz
 
 
+# ---------------------------------------------------------------------- #
+# 3PL and 4PL stationary models compatible with curret icarogw structure #
+# ---------------------------------------------------------------------- #
+
 class TriplePowerLaw(basic_1dimpdf):
     '''
         Class implementing the mass function model for three stationary PowerLaws.
@@ -2032,6 +2046,7 @@ class QuadruplePowerLaw(basic_1dimpdf):
         log_pl_d = self.powerlaw_class_d.log_cdf(x) + xp.log(1 - self.mix_a - self.mix_b - self.mix_c)
         return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c), log_pl_d)
 
+
 # ------------------------------------ #
 #          B-splines models            #
 # ------------------------------------ #
@@ -2053,6 +2068,7 @@ class logBspline(basic_1dimpdf):
     def _setup_grid_and_knots(self):
         """
         Initialises knots and precompute B-spline grid for normalisation.
+        Uses self.spacing ("log" or "uniform") to control spacing type.
         """
         # Building the knots sequence and the integration grid depending on spacing option.
         if self.spacing == "log":
@@ -2201,7 +2217,160 @@ class PowerLaw_logBspline(basic_1dimpdf):
             np.exp(
                 self.component_pl._log_pdf(x_interp)
                 + self.component_spline._log_pdf(x_interp, normalize=False)
-                + np.log(PL_normfact(minpl=self.minval, maxpl=self.maxval, alpha=self.component_pl.alpha)) # to 'un-normalise' the PL pdf
+                + np.log(PL_normfact(minpl=self.minval, maxpl=self.maxval, alpha=self.component_pl.alpha))
+            ), 
+            x = x_interp,
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))
+
+
+class logBspline_freeKnots(basic_1dimpdf):
+
+    def __init__(self, minval, maxval, n_basis, degree, spacing, **coeffs_and_nested_spacings):
+        super().__init__(minval, maxval)
+        
+        self.degree = degree
+        self.n_basis = n_basis
+        self.spacing = spacing
+
+        self.coeffs = np.asarray([0.0] + [coeffs_and_nested_spacings[f'c{i}'] for i in range(1, self.n_basis-1)] + [0.0])
+        self.nested_spacings = np.asarray([coeffs_and_nested_spacings[f'z{i}'] for i in range(1, self.n_basis - self.degree)])
+
+        self._setup_grid_and_knots()
+
+    def _setup_grid_and_knots(self):
+        """
+        Recompute knots and precompute B-spline basis grid.
+        Uses self.spacing ("log" or "uniform") to control spacing type.
+        """
+        # Building the knots spacings with the stick breaking procedure.
+        # This allows for a Dirichlet prior of knots spacings (uniform on simplex)
+        # when a p(zi) = Beta(i, n-i) prior is used.
+        spacings = np.ones_like(self.nested_spacings)
+        remaining = 1.
+        for i, zip1 in enumerate(self.nested_spacings):
+            spacings[i] = remaining * zip1
+            remaining *= 1 - zip1
+        self.cumulative_spacings = np.cumsum(spacings)
+        if np.any(self.cumulative_spacings > 1.): 
+            raise ValueError("knots positions exceed distribution support range. Make sure knots spacings add up to <= 1.")
+        # Building a clamped knots sequence (i.e. repeated end knots values)
+        if self.spacing == 'lin':
+            interior = self.minval + self.cumulative_spacings * (self.maxval - self.minval)
+        elif self.spacing == 'log':
+            log_minval, log_maxval = np.log(self.minval), np.log(self.maxval)
+            log_interior = log_minval + self.cumulative_spacings * (log_maxval - log_minval)
+            interior = np.exp(log_interior)
+        else:
+            raise ValueError(f"Invalid '{self.spacing}' spacing option. Please choose from: log, lin.")
+        # Contrary to the lin/log spaced knots version, interior does not contain the end knots.
+        t_start = np.repeat(self.minval, self.degree + 1) 
+        t_end = np.repeat(self.maxval, self.degree + 1)
+        self.t = np.concatenate([t_start, interior, t_end])
+        # Building x grid for normalisation
+        self._x_grid = np.linspace(self.minval, self.maxval, 1000)
+        self._s_grid = sn.interpolate.BSpline(self.t, self.coeffs, self.degree)(self._x_grid)
+
+    def eval_spline(self, x):
+        """
+        Evaluate the Bspline at x using scipy interpolant
+        """
+        xp = get_module_array(x)
+        xn = get_module_array_scipy(x)
+        t, coeffs = xp.asarray(self.t), xp.asarray(self.coeffs)
+        interpolant = xn.interpolate.BSpline(t, coeffs, self.degree)
+        return interpolant(x)
+
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_max = np.max(self._s_grid)
+        
+        integrand = np.exp(self._s_grid - s_max)
+        Z = np.trapezoid(integrand, self._x_grid)
+
+        return np.log(Z + np.finfo(Z.dtype).tiny) + s_max
+
+    def _log_pdf(self, x, normalize=True):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        if normalize:
+            return self.eval_spline(x) - self.logZ()
+        else:
+            return self.eval_spline(x)
+    
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(self._log_pdf(x_interp, normalize=False)), 
+            x = x_interp, 
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))
+
+
+class PowerLaw_logBspline_freeKnots(basic_1dimpdf):
+
+    def __init__(self, alpha, minval, maxval, n_basis, degree, spacing, **coeffs_and_spacings):
+        super().__init__(minval, maxval)
+        self.component_pl = PowerLaw(minpl=minval, maxpl=maxval, alpha=alpha)
+        self.component_spline = logBspline_freeKnots(minval, maxval, n_basis, degree, spacing, **coeffs_and_spacings)
+    
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_grid = self.component_spline._s_grid
+
+        pl_grid = self.component_pl.alpha * np.log(self.component_spline._x_grid)
+
+        tot_grid = s_grid + pl_grid
+        tot_max = np.max(tot_grid)
+        
+        integrand = np.exp(pl_grid + s_grid - tot_max)
+        Z = np.trapezoid(integrand, self.component_spline._x_grid)
+
+        to_ret = np.log(Z + np.finfo(Z.dtype).tiny) + tot_max
+        return to_ret
+
+    def _log_pdf(self, x):
+        return (
+            self.component_pl._log_pdf(x)
+            + self.component_spline._log_pdf(x, normalize=False)
+            - self.logZ()
+            + np.log(PL_normfact(
+                minpl=self.minval, 
+                maxpl=self.maxval, 
+                alpha=self.component_pl.alpha
+            ))
+        )
+    
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self.component_spline._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(
+                self.component_pl._log_pdf(x_interp)
+                + self.component_spline._log_pdf(x_interp, normalize=False)
+                + np.log(PL_normfact(minpl=self.minval, maxpl=self.maxval, alpha=self.component_pl.alpha))
             ), 
             x = x_interp,
             initial = 0.

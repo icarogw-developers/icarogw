@@ -7,7 +7,7 @@ from .priors import PowerLawGaussian, BrokenPowerLaw, PowerLawTwoGaussians, cond
 from .priors import PowerLawStationary, PowerLawLinear, GaussianStationary, GaussianLinear, _mixed_linear_function, _mixed_double_sigmoid_function
 from .priors import BrokenPowerLawTripleMultiPeak
 from .priors import TriplePowerLaw, QuadruplePowerLaw
-from .priors import logBspline, PowerLaw_logBspline, PowerLaw_logBspline_fixedKnots
+from .priors import logBspline, PowerLaw_logBspline, logBspline_freeKnots, PowerLaw_logBspline_freeKnots, PowerLaw_logBspline_fixedKnots
 import copy
 from astropy.cosmology import FlatLambdaCDM, FlatwCDM, Flatw0waCDM
 from scipy.special import expit
@@ -142,6 +142,7 @@ class alphalog_mod_wrap(object):
         self.bgwrap.update(**bgdict)
         self.cosmology.build_cosmology(self.bgwrap.astropycosmo(**bgdict),alphalog_1=kwargs['alphalog_1']
                                        ,alphalog_2=kwargs['alphalog_2'],alphalog_3=kwargs['alphalog_3'])
+        
 
 # A parent class for the standard 1D mass probabilities
 class pm_prob(object):
@@ -210,9 +211,22 @@ class mass_ratio_prior_Gaussian(pm_prob):
 
 class mass_ratio_prior_Powerlaw(pm_prob):
     def __init__(self):
-        self.population_parameters=['alpha_q']
+        self.population_parameters=['alpha_q', 'qmin']
     def update(self,**kwargs):
         self.prior=PL_p(0.,1.,kwargs['alpha_q'])
+
+class mass_ratio_prior_Gaussian_freeqmin(pm_prob):
+    def __init__(self):
+        self.population_parameters=['mu_q','sigma_q', 'qmin']
+    def update(self,**kwargs):
+        p1=TruncatedGaussian(kwargs['mu_q'],kwargs['sigma_q'],kwargs['qmin'],1.)
+        self.prior=p1
+
+class mass_ratio_prior_Powerlaw_freeqmin(pm_prob):
+    def __init__(self):
+        self.population_parameters=['alpha_q', 'qmin']
+    def update(self,**kwargs):
+        self.prior=PL_p(kwargs['qmin'],1.,kwargs['alpha_q'])
 
 class lowSmoothedwrapper(pm_prob):
    def __init__(self, mw):
@@ -242,7 +256,13 @@ class massprior_PowerLaw(pm_prob):
         self.population_parameters=['alpha','mmin','mmax']
     def update(self,**kwargs):
         self.prior=PL_p(kwargs['mmin'],kwargs['mmax'],-kwargs['alpha'])
-        
+
+class massprior_Gaussian(pm_prob):
+    def __init__(self):
+        self.population_parameters=['mu_g','sigma_g']
+    def update(self,**kwargs):
+        self.prior=TruncatedGaussian(kwargs['mu_g'],kwargs['sigma_g'], max(0, kwargs['mu_g'] - 5*kwargs['sigma_g']), kwargs['mu_g'] + 5*kwargs['sigma_g'])
+
 #LVK reviewed
 class massprior_PowerLawPeak(pm_prob):
     def __init__(self):
@@ -267,6 +287,97 @@ class massprior_MultiPeak(pm_prob):
                                              kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],
                                              kwargs['sigma_g_low'],kwargs['mmin'],kwargs['mu_g_low']+5*kwargs['sigma_g_low'],
                                              kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['mmin'],kwargs['mu_g_high']+5*kwargs['sigma_g_high'])
+
+# =============================================================== #
+#            U N D E R   E X P E R I M E N T A T I O N            #
+# =============================================================== #
+
+class massprior_MLTP(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','m1min','m1max','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m1'] + \
+            ['mmin', 'delta_m', 'mmax'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['m1min'],kwargs['m1max'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['m1min'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['m1min'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m1'])
+
+class massprior_MLTP_jointmin(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','mmin','m1max','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m1'] + \
+            ['delta_m', 'mmax'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['mmin'],kwargs['m1max'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['mmin'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['mmin'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m1'])
+
+class massprior_MLTP_jointsmooth(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','m1min','m1max','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m'] + \
+            ['mmin', 'mmax'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['m1min'],kwargs['m1max'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['m1min'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['m1min'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m'])
+
+class massprior_MLTP_jointmax(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','m1min','mmax','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m1'] + \
+            ['mmin', 'delta_m'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['m1min'],kwargs['mmax'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['m1min'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['m1min'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m1'])
+
+class massprior_MLTP_jointminsmooth(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','mmin','m1max','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m'] + \
+            ['mmax'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['mmin'],kwargs['m1max'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['mmin'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['mmin'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m'])
+
+class massprior_MLTP_jointminmax(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','mmin','mmax','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m1'] + \
+            ['delta_m'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['mmin'],kwargs['mmax'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['mmin'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['mmin'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m1'])
+
+class massprior_MLTP_jointsmoothmax(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','m1min','mmax','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m'] + \
+            ['mmin'] # dummy parameters
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['m1min'],kwargs['mmax'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['m1min'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['m1min'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m'])
+
+class massprior_MLTP_jointminsmoothmax(pm_prob):
+    def __init__(self, flag_smoothing=False):
+        self.flag_smoothing = flag_smoothing
+        self.population_parameters = ['alpha','mmin','mmax','mu_g_low','sigma_g_low','lambda_g_low','mu_g_high','sigma_g_high','lambda_g'] + \
+            self.flag_smoothing * ['delta_m']
+    def update(self,**kwargs):
+        self.prior = PowerLawTwoGaussians(kwargs['mmin'],kwargs['mmax'],-kwargs['alpha'],kwargs['lambda_g'],kwargs['lambda_g_low'],kwargs['mu_g_low'],kwargs['sigma_g_low'],kwargs['mmin'],kwargs['mu_g_low'] + 5*kwargs['sigma_g_low'],kwargs['mu_g_high'],kwargs['sigma_g_high'],kwargs['mmin'],kwargs['mu_g_high'] + 5*kwargs['sigma_g_high'])
+        if self.flag_smoothing:
+            self.prior = LowpassSmoothedProb(self.prior, kwargs['delta_m'])
 
 
 #LVK reviewed
@@ -994,46 +1105,6 @@ class spinprior_ECOs_totally_reflective(object):
 # ------------------------ #
 # Redshift evolving models #
 # ------------------------ #
-
-class PowerLaw():
-    '''
-        Class implementing the mass function model for one stationary PowerLaw.
-
-        Some options are available:
-            - flag_powerlaw_smoothing applies a left window function to the PowerLaw.
-
-        The module is stand alone and not compatible with other wrappers.
-    '''
-
-    def __init__(self, flag_powerlaw_smoothing = 1):
-        
-        self.population_parameters   = ['alpha', 'mmin', 'mmax']
-        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
-
-        if self.flag_powerlaw_smoothing: self.population_parameters += ['delta_m']
-
-    def update(self,**kwargs):
-
-        self.alpha = kwargs['alpha']
-        self.mmin  = kwargs['mmin']
-        self.mmax  = kwargs['mmax']
-
-        if self.flag_powerlaw_smoothing:
-            self.delta_m = kwargs['delta_m']
-
-    def pdf(self,m):
-
-        powerlaw_class = PowerLawStationary(self.alpha, self.mmin, self.mmax)
-        # Add left smoothing to the PowerLaw.
-        if self.flag_powerlaw_smoothing:
-            powerlaw_class = LowpassSmoothedProb(powerlaw_class, self.delta_m)
-        powerlaw_part = powerlaw_class.pdf(m)
-
-        return powerlaw_part
-    
-    def log_pdf(self,m):
-        xp = get_module_array(m)
-        return xp.log(self.pdf(m))
 
 
 class PowerLaw_PowerLaw():
@@ -1984,26 +2055,6 @@ class GaussianRedshiftLinear_GaussianRedshiftLinear_GaussianRedshiftLinear():
     def log_pdf(self,m,z):
         xp = get_module_array(m)
         return xp.log(self.pdf(m,z))
-
-
-class Gaussian():
-
-    def __init__(self):
-        self.population_parameters = ['mu', 'sigma', 'mmin', 'mmax']
-
-    def update(self,**kwargs):
-        self.mu    = kwargs['mu']
-        self.sigma = kwargs['sigma']
-        self.mmin  = kwargs['mmin']
-        self.mmax  = kwargs['mmax']
-
-    def pdf(self,m):
-        tmp = TruncatedGaussian(self.mu, self.sigma, self.mmin, self.mmax)
-        return tmp.pdf(m)
-
-    def log_pdf(self,m):
-        xp = get_module_array(m)
-        return xp.log(self.pdf(m))
 
 
 class GaussianEvolving():
@@ -2975,51 +3026,222 @@ class LogSplineCoxDeBoor:
             return self.t
 
 
-# PowerLaw models / secondary experiments
-class massprior_3PL(pm_prob):
+class massprior_logBspline(pm_prob):
+    """
+    mass prior defined as $\log p(m) = \sum_i^{N_{splines}} c_i b_i(\psi(m))$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined uniformly or log-uniformly between mmin and mmax.
+    """
+    def __init__(self, n_basis, degree, spacing, spline_variable):
+        self.n_basis = n_basis
+        self.degree = degree
+        if spacing in {'uniform', 'lin'}: self.spacing = 'lin'
+        elif spacing == 'log':            self.spacing = 'log'
+        else: raise KeyError("unknown splines spacing option. Choose from uniform, lin, log.")
+        if spline_variable in {'uniform', 'lin'}: self.spline_variable = 'lin'
+        elif spline_variable == 'log':            self.spline_variable = 'log'
+        else: raise KeyError("unknown splines variable option. Choose from uniform, lin, log.")
+        self.coeffs_parameters = [f'c{i}' for i in range(1, self.n_basis-1)]
+        self.population_parameters = ['mmin', 'mmax'] + self.coeffs_parameters
+
+    def update(self, **kwargs):
+        coeffs = {c:kwargs[c] for c in self.coeffs_parameters}
+        self.prior = logBspline(
+            minval=kwargs['mmin'],
+            maxval=kwargs['mmax'],
+            n_basis=self.n_basis, 
+            degree=self.degree, 
+            spacing=self.spacing,
+            spline_variable=self.spline_variable,
+            **coeffs
+        )
+
+
+class massprior_PowerLawlogBspline(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined uniformly or log-uniformly between mmin and mmax.
+    """
+    def __init__(self, n_basis, degree, spacing, spline_variable):
+        self.n_basis = n_basis
+        self.degree = degree
+        if spacing in {'uniform', 'lin'}: self.spacing = 'lin'
+        elif spacing == 'log':            self.spacing = 'log'
+        else: raise KeyError("unknown splines spacing option. Choose from uniform, lin, log.")
+        if spline_variable in {'uniform', 'lin'}: self.spline_variable = 'lin'
+        elif spline_variable == 'log':            self.spline_variable = 'log'
+        else: raise KeyError("unknown splines variable option. Choose from uniform, lin, log.")
+        self.coeffs_parameters = [f'c{i}' for i in range(1, self.n_basis-1)]
+        self.population_parameters = ['mmin', 'mmax', 'alpha'] + self.coeffs_parameters
+
+    def update(self, **kwargs):
+        coeffs = {c:kwargs[c] for c in self.coeffs_parameters}
+        self.prior = PowerLaw_logBspline(
+            minval = kwargs['mmin'],
+            maxval = kwargs['mmax'],
+            alpha  = - kwargs['alpha'],
+            n_basis=self.n_basis, 
+            degree=self.degree, 
+            spacing=self.spacing,
+            spline_variable=self.spline_variable,
+            **coeffs
+        )
+
+
+class massprior_logBspline_freeKnots(pm_prob):
+    """
+    mass prior defined as $\log p(m) = \sum_i^{N_{splines}} c_i b_i(\psi(m))$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined between mmin and mmax, and spacing between knots can be inferred. 
+    Those are controled by the $z_i$ parameters, each $z_i$ being the relative position between the (i-1)th knot and mmax. 
+    As a consequence, z_0 = 0 and z_{nbasis - degree} = 1 are fixed.
+    """
+    def __init__(self, n_basis, degree, spacing):
+        self.n_basis = n_basis
+        self.degree = degree
+        self.spacing = spacing
+        self.coeffs_parameters = [f'c{i}' for i in range(1, self.n_basis-1)]
+        self.nested_spacing_parameters = [f'z{i}' for i in range(1, self.n_basis - self.degree)]
+        self.population_parameters = ['mmin', 'mmax'] + self.coeffs_parameters + self.nested_spacing_parameters
+
+    def update(self, **kwargs):
+        coeffs_and_spacings = {cs:kwargs[cs] for cs in (self.coeffs_parameters + self.nested_spacing_parameters)}
+        self.prior = logBspline_freeKnots(
+            minval = kwargs['mmin'],
+            maxval = kwargs['mmax'],
+            n_basis=self.n_basis, 
+            degree=self.degree, 
+            spacing=self.spacing, 
+            **coeffs_and_spacings
+        )
+
+
+class massprior_PowerLawlogBspline_freeKnots(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined between mmin and mmax, and spacing between knots can be inferred. 
+    Those are controled by the $z_i$ parameters, each $z_i$ being the relative position between the (i-1)th knot and mmax. 
+    As a consequence, z_0 = 0 and z_{nbasis - degree} = 1 are fixed.
+    """
+    def __init__(self, n_basis, degree, spacing):
+        self.n_basis = n_basis
+        self.degree = degree
+        self.spacing = spacing
+        self.coeffs_parameters = [f'c{i}' for i in range(1, self.n_basis-1)]
+        self.nested_spacing_parameters = [f'z{i}' for i in range(1, self.n_basis - self.degree)]
+        self.population_parameters = ['mmin', 'mmax', 'alpha'] + self.coeffs_parameters + self.nested_spacing_parameters
+
+    def update(self, **kwargs):
+        coeffs_and_spacings = {cs:kwargs[cs] for cs in (self.coeffs_parameters + self.nested_spacing_parameters)}
+        self.prior = PowerLaw_logBspline_freeKnots(
+            minval = kwargs['mmin'],
+            maxval = kwargs['mmax'],
+            alpha  = - kwargs['alpha'],
+            n_basis=self.n_basis, 
+            degree=self.degree, 
+            spacing=self.spacing, 
+            **coeffs_and_spacings
+        )
+
+
+class massprior_PowerLawlogBspline_fixedKnots(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is fixed a priori, and needs to be given at initialisation.
+    It must have length n_basis-degree+1 and contain distinct values in increasing order 
+    (i.e. without the repeated values at the start and end which will be added to work with a clamped knot vector)
+    """
+    def __init__(self, n_basis, degree, knots):
+        self.n_basis = n_basis
+        self.degree = degree
+        self.knots = knots
+        self.coeffs_parameters = [f'c{i}' for i in range(1, self.n_basis-1)]
+        self.population_parameters = ['mmin', 'mmax', 'alpha'] + self.coeffs_parameters
+
+    def update(self, **kwargs):
+        coeffs = {cs:kwargs[cs] for cs in (self.coeffs_parameters)}
+        self.prior = PowerLaw_logBspline_fixedKnots(
+            minval = kwargs['mmin'],
+            maxval = kwargs['mmax'],
+            alpha  = - kwargs['alpha'],
+            n_basis=self.n_basis, 
+            degree=self.degree, 
+            knots=self.knots, 
+            **coeffs
+        )
+
+
+class massprior_3PL_globmax(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
     def __init__(self, flag_powerlaw_smoothing=False):
         self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
         self.population_parameters = [
             'alpha_a', 
-            'mmin', 
-            'mmax_a', 
+            'mmin_a', 
             'alpha_b', 
             'mmin_b', 
-            'mmax_b', 
             'alpha_c', 
             'mmin_c', 
-            'mmax', 
+            'm1max', 
             'mix_alpha', 
             'mix_beta', 
         ] + self.flag_powerlaw_smoothing*[
-            'delta_m', 
+            'delta_m_a', 
             'delta_m_b', 
             'delta_m_c'
+        ] + [
+            'mmin', # dummy parameter not used by self.prior
+            'delta_m', # dummy parameter not used by self.prior
+            'mmax', # dummy parameter not used by self.prior
         ]
+
     def update(self,**kwargs):
         self.prior = TriplePowerLaw(
             alpha_a   = -kwargs['alpha_a'], 
-            mmin_a    = kwargs['mmin'], 
-            mmax_a    = kwargs['mmax_a'], 
+            mmin_a    = kwargs['mmin_a'], 
+            mmax_a    = kwargs['m1max'], 
             alpha_b   = -kwargs['alpha_b'], 
             mmin_b    = kwargs['mmin_b'], 
-            mmax_b    = kwargs['mmax_b'], 
+            mmax_b    = kwargs['m1max'], 
             alpha_c   = -kwargs['alpha_c'], 
             mmin_c    = kwargs['mmin_c'], 
-            mmax_c    = kwargs['mmax'], 
+            mmax_c    = kwargs['m1max'], 
             mix_a     = kwargs['mix_alpha'], 
             mix_b     = kwargs['mix_beta'], 
             smooth    = self.flag_powerlaw_smoothing, 
-            delta_m_a = kwargs.get('delta_m', 1.0), # if no smoothing, default 1. value
+            delta_m_a = kwargs.get('delta_m_a', 1.0), # if no smoothing, default 1. value
             delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
             delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
         )
 
 
-class massprior_3PL_global_mmax(pm_prob):
+class massprior_3PL_globmax_jointmin(pm_prob):
     """
     3 Power-Laws model with a global mmax parameter shared by all PL components.
     Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
 
     Note that PL components are parametrised as follows:
     $PL(m) \propto m^{- \alpha}$. 
@@ -3035,26 +3257,86 @@ class massprior_3PL_global_mmax(pm_prob):
             'mmin_b', 
             'alpha_c', 
             'mmin_c', 
-            'mmax', 
+            'm1max', 
             'mix_alpha', 
             'mix_beta', 
         ] + self.flag_powerlaw_smoothing*[
-            'delta_m', 
+            'delta_m_a', 
             'delta_m_b', 
             'delta_m_c'
+        ] + [
+            'delta_m', # dummy parameter not used by self.prior
+            'mmax', # dummy parameter not used by self.prior
         ]
 
     def update(self,**kwargs):
         self.prior = TriplePowerLaw(
             alpha_a   = -kwargs['alpha_a'], 
             mmin_a    = kwargs['mmin'], 
-            mmax_a    = kwargs['mmax'], 
+            mmax_a    = kwargs['m1max'], 
             alpha_b   = -kwargs['alpha_b'], 
             mmin_b    = kwargs['mmin_b'], 
-            mmax_b    = kwargs['mmax'], 
+            mmax_b    = kwargs['m1max'], 
             alpha_c   = -kwargs['alpha_c'], 
             mmin_c    = kwargs['mmin_c'], 
-            mmax_c    = kwargs['mmax'], 
+            mmax_c    = kwargs['m1max'], 
+            mix_a     = kwargs['mix_alpha'], 
+            mix_b     = kwargs['mix_beta'], 
+            smooth    = self.flag_powerlaw_smoothing, 
+            delta_m_a = kwargs.get('delta_m_a', 1.0), # if no smoothing, default 1. value
+            delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
+            delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
+        )
+
+
+class massprior_3PL_globmax_jointsmooth(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
+    def __init__(self, flag_powerlaw_smoothing=False):
+        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
+        self.population_parameters = [
+            'alpha_a', 
+            'mmin_a', 
+            'alpha_b', 
+            'mmin_b', 
+            'alpha_c', 
+            'mmin_c', 
+            'm1max', 
+            'mix_alpha', 
+            'mix_beta', 
+        ] + self.flag_powerlaw_smoothing*[
+            'delta_m', 
+            'delta_m_b', 
+            'delta_m_c'
+        ] + [
+            'mmin', # dummy parameter not used by self.prior
+            'mmax', # dummy parameter not used by self.prior
+        ]
+
+    def update(self,**kwargs):
+        self.prior = TriplePowerLaw(
+            alpha_a   = -kwargs['alpha_a'], 
+            mmin_a    = kwargs['mmin_a'], 
+            mmax_a    = kwargs['m1max'], 
+            alpha_b   = -kwargs['alpha_b'], 
+            mmin_b    = kwargs['mmin_b'], 
+            mmax_b    = kwargs['m1max'], 
+            alpha_c   = -kwargs['alpha_c'], 
+            mmin_c    = kwargs['mmin_c'], 
+            mmax_c    = kwargs['m1max'], 
             mix_a     = kwargs['mix_alpha'], 
             mix_b     = kwargs['mix_beta'], 
             smooth    = self.flag_powerlaw_smoothing, 
@@ -3064,7 +3346,7 @@ class massprior_3PL_global_mmax(pm_prob):
         )
 
 
-class massprior_3PL_global_mmax_dummy_mmin(pm_prob):
+class massprior_3PL_globmax_jointmax(pm_prob):
     """
     3 Power-Laws model with a global mmax parameter shared by all PL components.
     Optional smoothing of low end of PL components.
@@ -3116,6 +3398,228 @@ class massprior_3PL_global_mmax_dummy_mmin(pm_prob):
             mix_b     = kwargs['mix_beta'], 
             smooth    = self.flag_powerlaw_smoothing, 
             delta_m_a = kwargs.get('delta_m_a', 1.0), # if no smoothing, default 1. value
+            delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
+            delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
+        )
+
+
+class massprior_3PL_globmax_jointminsmooth(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
+    def __init__(self, flag_powerlaw_smoothing=False):
+        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
+        self.population_parameters = [
+            'alpha_a', 
+            'mmin', 
+            'alpha_b', 
+            'mmin_b', 
+            'alpha_c', 
+            'mmin_c', 
+            'm1max', 
+            'mix_alpha', 
+            'mix_beta', 
+        ] + self.flag_powerlaw_smoothing*[
+            'delta_m', 
+            'delta_m_b', 
+            'delta_m_c'
+        ] + [
+            'mmax', # dummy parameter not used by self.prior
+        ]
+
+    def update(self,**kwargs):
+        self.prior = TriplePowerLaw(
+            alpha_a   = -kwargs['alpha_a'], 
+            mmin_a    = kwargs['mmin'], 
+            mmax_a    = kwargs['m1max'], 
+            alpha_b   = -kwargs['alpha_b'], 
+            mmin_b    = kwargs['mmin_b'], 
+            mmax_b    = kwargs['m1max'], 
+            alpha_c   = -kwargs['alpha_c'], 
+            mmin_c    = kwargs['mmin_c'], 
+            mmax_c    = kwargs['m1max'], 
+            mix_a     = kwargs['mix_alpha'], 
+            mix_b     = kwargs['mix_beta'], 
+            smooth    = self.flag_powerlaw_smoothing, 
+            delta_m_a = kwargs.get('delta_m', 1.0), # if no smoothing, default 1. value
+            delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
+            delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
+        )
+
+
+class massprior_3PL_globmax_jointminmax(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
+    def __init__(self, flag_powerlaw_smoothing=False):
+        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
+        self.population_parameters = [
+            'alpha_a', 
+            'mmin', 
+            'alpha_b', 
+            'mmin_b', 
+            'alpha_c', 
+            'mmin_c', 
+            'mmax', 
+            'mix_alpha', 
+            'mix_beta', 
+        ] + self.flag_powerlaw_smoothing*[
+            'delta_m_a', 
+            'delta_m_b', 
+            'delta_m_c'
+        ] + [
+            'delta_m', # dummy parameter not used by self.prior
+        ]
+
+    def update(self,**kwargs):
+        self.prior = TriplePowerLaw(
+            alpha_a   = -kwargs['alpha_a'], 
+            mmin_a    = kwargs['mmin'], 
+            mmax_a    = kwargs['mmax'], 
+            alpha_b   = -kwargs['alpha_b'], 
+            mmin_b    = kwargs['mmin_b'], 
+            mmax_b    = kwargs['mmax'], 
+            alpha_c   = -kwargs['alpha_c'], 
+            mmin_c    = kwargs['mmin_c'], 
+            mmax_c    = kwargs['mmax'], 
+            mix_a     = kwargs['mix_alpha'], 
+            mix_b     = kwargs['mix_beta'], 
+            smooth    = self.flag_powerlaw_smoothing, 
+            delta_m_a = kwargs.get('delta_m_a', 1.0), # if no smoothing, default 1. value
+            delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
+            delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
+        )
+
+
+class massprior_3PL_globmax_jointsmoothmax(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
+    def __init__(self, flag_powerlaw_smoothing=False):
+        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
+        self.population_parameters = [
+            'alpha_a', 
+            'mmin_a', 
+            'alpha_b', 
+            'mmin_b', 
+            'alpha_c', 
+            'mmin_c', 
+            'mmax', 
+            'mix_alpha', 
+            'mix_beta', 
+        ] + self.flag_powerlaw_smoothing*[
+            'delta_m', 
+            'delta_m_b', 
+            'delta_m_c'
+        ] + [
+            'mmin', # dummy parameter not used by self.prior
+        ]
+
+    def update(self,**kwargs):
+        self.prior = TriplePowerLaw(
+            alpha_a   = -kwargs['alpha_a'], 
+            mmin_a    = kwargs['mmin_a'], 
+            mmax_a    = kwargs['mmax'], 
+            alpha_b   = -kwargs['alpha_b'], 
+            mmin_b    = kwargs['mmin_b'], 
+            mmax_b    = kwargs['mmax'], 
+            alpha_c   = -kwargs['alpha_c'], 
+            mmin_c    = kwargs['mmin_c'], 
+            mmax_c    = kwargs['mmax'], 
+            mix_a     = kwargs['mix_alpha'], 
+            mix_b     = kwargs['mix_beta'], 
+            smooth    = self.flag_powerlaw_smoothing, 
+            delta_m_a = kwargs.get('delta_m', 1.0), # if no smoothing, default 1. value
+            delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
+            delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
+        )
+
+
+class massprior_3PL_globmax_jointminsmoothmax(pm_prob):
+    """
+    3 Power-Laws model with a global mmax parameter shared by all PL components.
+    Optional smoothing of low end of PL components.
+    
+    Dummy 'mmin' and 'delta_m' parameters to make it compatible with
+    conditional wrappers without entangling p(m1) and p(m2).
+    It is also usable outside conditional wrappers 
+    e.g with p(q) parametrisation or pairing functions, 
+    but 'mmin' and 'delta_m' need to be fixed.
+
+    Note that PL components are parametrised as follows:
+    $PL(m) \propto m^{- \alpha}$. 
+    Consequently, the model is mostly relevant for positive alpha parameters.
+    """
+
+    def __init__(self, flag_powerlaw_smoothing=False):
+        self.flag_powerlaw_smoothing = flag_powerlaw_smoothing
+        self.population_parameters = [
+            'alpha_a', 
+            'mmin', 
+            'alpha_b', 
+            'mmin_b', 
+            'alpha_c', 
+            'mmin_c', 
+            'mmax', 
+            'mix_alpha', 
+            'mix_beta', 
+        ] + self.flag_powerlaw_smoothing*[
+            'delta_m', 
+            'delta_m_b', 
+            'delta_m_c'
+        ]
+
+    def update(self,**kwargs):
+        self.prior = TriplePowerLaw(
+            alpha_a   = -kwargs['alpha_a'], 
+            mmin_a    = kwargs['mmin'], 
+            mmax_a    = kwargs['mmax'], 
+            alpha_b   = -kwargs['alpha_b'], 
+            mmin_b    = kwargs['mmin_b'], 
+            mmax_b    = kwargs['mmax'], 
+            alpha_c   = -kwargs['alpha_c'], 
+            mmin_c    = kwargs['mmin_c'], 
+            mmax_c    = kwargs['mmax'], 
+            mix_a     = kwargs['mix_alpha'], 
+            mix_b     = kwargs['mix_beta'], 
+            smooth    = self.flag_powerlaw_smoothing, 
+            delta_m_a = kwargs.get('delta_m', 1.0), # if no smoothing, default 1. value
             delta_m_b = kwargs.get('delta_m_b', 1.0), # if no smoothing, default 1. value
             delta_m_c = kwargs.get('delta_m_c', 1.0), # if no smoothing, default 1. value
         )

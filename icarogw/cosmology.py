@@ -416,7 +416,7 @@ class alphalog_astropycosmology(astropycosmology):
         if is_there_cupy():
             self.log10_dl_at_z_gpu=np2cp(self.log10_dl_at_z_cpu)
             self.log10_ddl_by_dz_gpu=np2cp(self.log10_ddl_by_dz_cpu)
-    
+
 
 class galaxy_MF(object):
     def __init__(self, band=None,Mmin=None,Mmax=None,Mstar=None,alpha=None,phistar=None, Q=None, P=None, R=None, z0=None,
