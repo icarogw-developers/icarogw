@@ -763,13 +763,13 @@ class  icarogw_catalog(object):
         self.sch_fun.build_effective_number_density_interpolant(self.epsilon)           
         # Sorted uniq grid
         self.sky_grid = np.arange(0,len(self.moc_mthr_map.data),1).astype(int)
-
+    
         # Sky averaged in-catalog part
         sr_areas = self.moc_mthr_map.pixarea(self.sky_grid).value
         self.dNgal_dzdOm_vals_av = np.sum(self.dNgal_dzdOm_vals * sr_areas, axis=1) / np.sum(sr_areas)
         self.bg_vals_av = np.sum(self.bg_vals * sr_areas, axis=1) / np.sum(sr_areas)
         # Deleting as this is not necessary
-        del self.bg_vals
+        #del self.bg_vals
 
     def get_NUNIQ_pixel(self,ra,dec):
         '''
@@ -1164,7 +1164,7 @@ class  icarogw_catalog_correction_gwcosmo(object):
         self.dNgal_dzdOm_vals_av = np.sum(self.dNgal_dzdOm_vals * sr_areas, axis=1) / np.sum(sr_areas)
         self.bg_vals_av = np.sum(self.bg_vals * sr_areas, axis=1) / np.sum(sr_areas)
         # Deleting as this is not necessary
-        del self.bg_vals
+        #del self.bg_vals
 
     def get_NUNIQ_pixel(self,ra,dec):
         '''
