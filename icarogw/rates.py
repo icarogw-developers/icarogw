@@ -1567,6 +1567,7 @@ class CBC_catalog_vanilla_rate_spins(object):
         self.rw = rate_wrapper
         self.sw = spin_wrapper
         self.scale_free = scale_free
+        self.PE_average = PE_average
         
         if scale_free:
             self.population_parameters =  self.cw.population_parameters+self.mw.population_parameters+self.rw.population_parameters
@@ -1823,6 +1824,135 @@ class CBC_catalog_vanilla_rate(object):
             
         if not self.scale_free:
             log_out = log_weights + xp.log(self.Rgal)
+        else:
+            log_out = log_weights
+            
+        return log_out
+
+
+class CBC_HI_vanilla_rate(object):
+    '''
+    Parameters
+    ----------
+    HI_map: class
+        HI_map class already processed to calculate selection biases from the neutral hydrogen map.
+    cosmology_wrapper: class
+        Wrapper for the cosmological model
+    rate_wrapper: class
+        Wrapper for the rate evolution model
+    scale_free: bool
+        True if you want to use the model for scale-free likelihood (no R0)
+    '''
+    def __init__(self,HI_map,cosmology_wrapper,rate_wrapper,scale_free=False,PE_average = False):
+        
+        self.HI_map = HI_map
+        self.cw = cosmology_wrapper
+        self.rw = rate_wrapper
+        self.scale_free = scale_free
+        self.PE_average = PE_average
+        
+        if scale_free:
+            self.population_parameters =  self.cw.population_parameters+self.rw.population_parameters+self.HI_map.population_parameters
+        else:
+            self.population_parameters =  self.cw.population_parameters+self.rw.population_parameters+self.HI_map.population_parameters + ['RHI']
+            
+        event_parameters = ['luminosity_distance','sky_indices']
+        
+        self.PEs_parameters = event_parameters.copy()
+        self.injections_parameters = event_parameters.copy()
+            
+    def update(self,**kwargs):
+        '''
+        This method updates the population models encoded in the wrapper. 
+        
+        Parameters
+        ----------
+        kwargs: flags
+            The kwargs passed should be the population parameters given in self.population_parameters
+        '''
+        self.cw.update(**{key: kwargs[key] for key in self.cw.population_parameters})
+        self.rw.update(**{key: kwargs[key] for key in self.rw.population_parameters})
+        self.HI_map.update(**{key: kwargs[key] for key in self.HI_map.population_parameters})
+        
+        if not self.scale_free:        
+            self.RHI = kwargs['RHI']
+        
+    def log_rate_PE(self,prior,**kwargs):
+        '''
+        This method calculates the weights (CBC merger rate per year at detector) for the posterior samples.
+        
+        Parameters
+        ----------
+        prior: array
+            Prior written in terms of the variables identified by self.event_parameters
+        kwargs: flags
+            The kwargs are identified by self.event_parameters. Note that if the prior is scale-free, the overall normalization will not be included.
+        '''
+        xp = get_module_array(prior)
+        sx=get_module_array_scipy(prior)
+
+        z = self.cw.cosmology.dl2z(kwargs['luminosity_distance'])
+      
+        if not self.PE_average:
+            rho_HI = self.HI_map.drho_dzdomega(z,kwargs['sky_indices'],self.cw.cosmology,
+                                            dl=kwargs['luminosity_distance'],average=False)
+        else:
+            # Cycle on number of events
+            rho_HI = xp.zeros_like(z)
+            for i in range(len(self.HI.list_PE_averaged_density)):
+                rho_HI[i,:] = self.list_PE_averaged_density[i](z[i,:])
+                
+        log_dVc_dz=xp.log(self.cw.cosmology.dVc_by_dzdOmega_at_z(z)*4*xp.pi)
+        
+        # The Jacobian here only comes from the dl -> z conversion. There is no mass as we are working with toy models.
+        # TO-DO Double check rate parametrization
+        # print if any value of rho_HI is negative
+        #print("Negative rho_HI values:", (rho_HI < 0).any())
+        #print("rho_HI values:", rho_HI)
+        #print('negative redshift', z[rho_HI < 0])
+        #log_weights=self.rw.rate.log_evaluate(z)+ log_dVc_dz + xp.log(rho_HI) +\
+        #-xp.log1p(z)-xp.log(xp.abs(self.cw.cosmology.ddl_by_dz_at_z(z)))-xp.log(prior)
+        log_weights=self.rw.rate.log_evaluate(z)+ log_dVc_dz + xp.log(rho_HI) +\
+        -xp.log1p(z)-xp.log(xp.abs(self.cw.cosmology.ddl_by_dz_at_z(z)))-xp.log(prior)
+            
+        if not self.scale_free:
+            log_out = log_weights + xp.log(self.RHI)
+        else:
+            log_out = log_weights
+            
+        return log_out
+    
+    def log_rate_injections(self,prior,**kwargs):
+        '''
+        This method calculates the weights (CBC merger rate per year at detector) for the posterior samples.
+        
+        Parameters
+        ----------
+        prior: array
+            Prior written in terms of the variables identified by self.event_parameters
+        kwargs: flags
+            The kwargs are identified by self.event_parameters. Note that if the prior is scale-free, the overall normalization will not be included.
+        '''
+        xp = get_module_array(prior)
+        
+        z = self.cw.cosmology.dl2z(kwargs['luminosity_distance'])
+
+        # The injections are calulated with average True
+        rho_HI = self.HI_map.drho_dzdomega(z,kwargs['sky_indices'],self.cw.cosmology,
+                                           dl=kwargs['luminosity_distance'],average=True)
+        log_dVc_dz=xp.log(self.cw.cosmology.dVc_by_dzdOmega_at_z(z)*4*xp.pi)
+        
+        # The Jacobian here only comes from the dl -> z conversion. There is no mass as we are working with toy models.
+        # TO-DO Double check rate parametrization
+        #log_weights=self.rw.rate.log_evaluate(z)+ log_dVc_dz +xp.log(rho_HI) \
+        #-xp.log1p(z)-xp.log(xp.abs(self.cw.cosmology.ddl_by_dz_at_z(z)))-xp.log(prior)
+        log_weights=self.rw.rate.log_evaluate(z)+ log_dVc_dz + xp.log(rho_HI) +\
+        -xp.log1p(z)-xp.log(xp.abs(self.cw.cosmology.ddl_by_dz_at_z(z)))-xp.log(prior)
+
+
+            
+        if not self.scale_free:
+            log_out = log_weights + xp.log(self.RHI)
         else:
             log_out = log_weights
             
