@@ -2775,6 +2775,11 @@ class LogSplineCoxDeBoor:
 
 
 class massprior_logBspline(pm_prob):
+    """
+    mass prior defined as $\log p(m) = \sum_i^{N_{splines}} c_i b_i(\psi(m))$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined uniformly or log-uniformly between mmin and mmax.
+    """
     def __init__(self, n_basis, degree, spacing, spline_variable):
         self.n_basis = n_basis
         self.degree = degree
@@ -2801,6 +2806,11 @@ class massprior_logBspline(pm_prob):
 
 
 class massprior_PowerLawlogBspline(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined uniformly or log-uniformly between mmin and mmax.
+    """
     def __init__(self, n_basis, degree, spacing, spline_variable):
         self.n_basis = n_basis
         self.degree = degree
@@ -2828,6 +2838,13 @@ class massprior_PowerLawlogBspline(pm_prob):
 
 
 class massprior_logBspline_freeKnots(pm_prob):
+    """
+    mass prior defined as $\log p(m) = \sum_i^{N_{splines}} c_i b_i(\psi(m))$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined between mmin and mmax, and spacing between knots can be inferred. 
+    Those are controled by the $z_i$ parameters, each $z_i$ being the relative position between the (i-1)th knot and mmax. 
+    As a consequence, z_0 = 0 and z_{nbasis - degree} = 1 are fixed.
+    """
     def __init__(self, n_basis, degree, spacing):
         self.n_basis = n_basis
         self.degree = degree
@@ -2849,6 +2866,13 @@ class massprior_logBspline_freeKnots(pm_prob):
 
 
 class massprior_PowerLawlogBspline_freeKnots(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is defined between mmin and mmax, and spacing between knots can be inferred. 
+    Those are controled by the $z_i$ parameters, each $z_i$ being the relative position between the (i-1)th knot and mmax. 
+    As a consequence, z_0 = 0 and z_{nbasis - degree} = 1 are fixed.
+    """
     def __init__(self, n_basis, degree, spacing):
         self.n_basis = n_basis
         self.degree = degree
@@ -2871,6 +2895,13 @@ class massprior_PowerLawlogBspline_freeKnots(pm_prob):
 
 
 class massprior_PowerLawlogBspline_fixedKnots(pm_prob):
+    r"""
+    mass prior defined as $p(m) \propto PL(m) \exp \left( \sum_i^{N_{splines}} c_i b_i(\psi(m)) \right)$ with $psi(x) = x$ or $\log(x)$
+    Builds upon scipy's bspline implementation.
+    The knot grid is fixed a priori, and needs to be given at initialisation.
+    It must have length n_basis-degree+1 and contain distinct values in increasing order 
+    (i.e. without the repeated values at the start and end which will be added to work with a clamped knot vector)
+    """
     def __init__(self, n_basis, degree, knots):
         self.n_basis = n_basis
         self.degree = degree
