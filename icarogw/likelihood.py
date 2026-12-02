@@ -425,6 +425,82 @@ class hierarchical_likelihood_v1_bright_and_dark(bilby.Likelihood):
 
 
 
+class hierarchical_likelihood_density_contrast(bilby.Likelihood):
+    def __init__(self, posterior_samples_dict_dm, nparallel_dm, neffPE_dm,
+                       posterior_samples_dict_homo, nparallel_homo, neffPE_homo,
+                       rate_model, injections,neffINJ=None):
+        
+        # Saves injections in a cupyfied format
+        self.injections=injections
+        self.neffPE_dm=neffPE_dm
+        self.neffPE_homo=neffPE_homo
+        self.rate_model=rate_model
+        self.posterior_samples_dict_dm=posterior_samples_dict_dm
+        self.posterior_samples_dict_homo=posterior_samples_dict_homo
+        self.posterior_samples_dict_dm.build_parallel_posterior(nparallel=nparallel_dm)
+        self.posterior_samples_dict_homo.build_parallel_posterior(nparallel=nparallel_homo)
+  
+        print('Using neffPE and neffINJ as numerical stability estimators')
+        if neffINJ is None:
+            print('Setting neffINJ as 4 times observed signals')
+            self.neffINJ=4*(self.posterior_samples_dict_dm.n_ev+self.posterior_samples_dict_homo.n_ev)
+        else:
+            self.neffINJ=neffINJ
+        
+        super().__init__(parameters={ll: None for ll in self.rate_model.population_parameters})
+                
+    def log_likelihood(self):
+        '''
+        Evaluates and return the log-likelihood
+        '''
+
+        self.rate_model.update(**{key:self.parameters[key] for key in self.rate_model.population_parameters})
+
+        # we calculate the selection bias with the DM-based selection bias
+        self.rate_model.log_rate_PE = self.rate_model.log_rate_PE_dm
+        self.rate_model.log_rate_injections = self.rate_model.log_rate_injections_dm
+
+        self.injections.update_weights(self.rate_model)
+        Neff=self.injections.effective_injections_number()       
+        xp = get_module_array(self.injections.log_weights)
+
+        if (Neff<self.neffINJ) | (Neff==0.):
+            return float(xp.nan_to_num(-xp.inf))
+
+        self.posterior_samples_dict_dm.update_weights(self.rate_model)
+        neff_PE_ev_dm = self.posterior_samples_dict_dm.get_effective_number_of_PE()      
+        if xp.any(neff_PE_ev_dm<self.neffPE_dm):
+            return float(xp.nan_to_num(-xp.inf))
+
+        # we calculate the selection bias with the DM-based selection bias
+        self.rate_model.log_rate_PE = self.rate_model.log_rate_PE_dm
+        self.rate_model.log_rate_injections = self.rate_model.log_rate_injections_dm
+
+        self.posterior_samples_dict_homo.update_weights(self.rate_model)
+        neff_PE_ev_homo = self.posterior_samples_dict_homo.get_effective_number_of_PE()      
+        if xp.any(neff_PE_ev_homo<self.neffPE_homo):
+            return float(xp.nan_to_num(-xp.inf))
+
+        if self.rate_model.scale_free:
+            log_likeli = xp.sum(xp.log(self.posterior_samples_dict_dm.sum_weights)) + xp.sum(xp.log(self.posterior_samples_dict_homo.sum_weights)) \
+            - (self.posterior_samples_dict_dm.n_ev+self.posterior_samples_dict_homo.n_ev)*xp.log(self.injections.pseudo_rate)
+        else:
+            Nexp = self.injections.expected_number_detections()
+            log_likeli = -Nexp + (self.posterior_samples_dict_dm.n_ev+self.posterior_samples_dict_homo.n_ev)*xp.log(self.injections.Tobs) \
+            +xp.sum(xp.log(self.posterior_samples_dict_dm.sum_weights)) + xp.sum(xp.log(self.posterior_samples_dict_homo.sum_weights))
+
+        if log_likeli == xp.inf:
+            raise ValueError('LOG-likelihood must be smaller than infinite')
+
+        if xp.isnan(log_likeli):
+            log_likeli = float(xp.nan_to_num(-xp.inf))
+        else:
+            log_likeli = float(xp.nan_to_num(log_likeli))
+            
+        return float(cp2np(log_likeli))
+
+
+
 # LVK Reviewed
 class hierarchical_likelihood(bilby.Likelihood):
     def __init__(self, posterior_samples_dict, injections, rate_model, nparallel=None, neffPE=20,neffINJ=None,likelihood_variance_thr=None):
