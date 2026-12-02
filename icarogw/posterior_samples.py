@@ -1,6 +1,7 @@
 from .cupy_pal import cp2np, np2cp, get_module_array, get_module_array_scipy, iscupy, np, sn
 from .conversions import radec2indeces
 from .utils import check_posterior_samples_and_prior
+import copy as cp
 
 # LVK Reviewed
 class posterior_samples_catalog(object):
@@ -128,6 +129,19 @@ class posterior_samples_catalog(object):
         '''
         for i,event in enumerate(list(self.posterior_samples_dict.keys())):
             self.posterior_samples_dict[event].pixelize_with_catalog(catalog)
+
+    def pixelize_with_mhealpy(self,map):
+        '''
+        This method pixelize the posterior samples using the UNIQ scheme by a MOC 
+        map of the galaxy catalog
+
+        Parameters
+        ----------
+        map: class
+            mhealpy map class
+        '''
+        for i,event in enumerate(list(self.posterior_samples_dict.keys())):
+            self.posterior_samples_dict[event].pixelize_with_mhealpy(map) 
             
     def reweight_PE(self,rate_wrapper,Nsamp,replace=True):
         '''
@@ -182,6 +196,10 @@ class posterior_samples(object):
 
     def pixelize_with_catalog(self,catalog):
         self.posterior_data['sky_indices'] = catalog.get_NUNIQ_pixel(self.posterior_data['right_ascension'],self.posterior_data['declination'])
+
+    def pixelize_with_mhealpy(self,map):
+            theta, phi = np.pi/2-self.posterior_data['declination'], self.posterior_data['right_ascension']
+            self.posterior_data['sky_indices'] = map.ang2pix(theta, phi)
         
     def cupyfy(self):
         ''' Converts all the posterior samples to cupy'''
@@ -237,5 +255,53 @@ class posterior_samples(object):
         xp = get_module_array(logw)
         prob = xp.exp(logw)
         prob/=prob.sum()
-        idx = xp.random.choice(len(self.posterior_data['prior']),replace=replace,p=prob)
+        idx = xp.random.choice(len(self.posterior_data['prior']),size=Nsamp,replace=replace,p=prob)
         return {key:self.posterior_data[key][idx] for key in list(self.posterior_data.keys())}
+    
+    def filter_for_probability(self,probability_class,Nsamples,overwrite=False,replace=True):
+        '''
+        Filters the posterior samples with a given probability class
+        Parameters
+        ----------
+        probability_class: class
+            Probability class from the probability module
+        Nsamples: int
+            How many samples to draw
+        overwrite: bool
+            If True it will overwrite the current posterior samples with the filtered ones
+        replace: bool
+            Replace the injections with a copy once drawn
+
+        Returns
+        -------
+        If overwrite is False it returns a dictionary containing the filtered PE
+        '''
+        pdet = probability_class(**{key:self.posterior_data[key] for key in probability_class.event_parameters})
+        xp = get_module_array(pdet)
+        pdet/=pdet.sum()
+        idx = xp.random.choice(len(self.posterior_data['prior']),replace=replace,p=pdet,size=Nsamples)
+        self.nsamples = Nsamples
+        if overwrite:
+            self.posterior_data_not_filtered = cp.deepcopy(self.posterior_data)
+            self.posterior_data = {key:self.posterior_data[key][idx] for key in list(self.posterior_data.keys())}
+        else:  
+            return {key:self.posterior_data[key][idx] for key in list(self.posterior_data.keys())}
+        
+    def fit_gaussian_kde(self,event_parameters,bw_method='scott'):
+        '''
+        Fit a gaussian kde to the posterior samples
+        
+        Parameters
+        ----------
+        event_parameters: dict
+            Dictionary containing the event parameters
+        bw_method: str or float
+            Bandwidth method to pass to scipy gaussian_kde
+        '''
+        print('Fitting a gaussian KDE to the posterior samples with parameters: {:s}'.format(str(event_parameters)))
+        if len(event_parameters)==1:
+            data = self.posterior_data[event_parameters[0]]
+        else:
+            data = np.array([self.posterior_data[key] for key in event_parameters])
+        self.kde = sn.stats.gaussian_kde(data,bw_method=bw_method)
+        self.kde_parameters = event_parameters

@@ -73,6 +73,35 @@ class base_cosmology(object):
         ravelled=xp.ravel(xp.log10(z))
         interpo=xp.interp(ravelled,log10_z,log10_dl_at_z)
         return xp.reshape(10**interpo,origin)
+
+    def z2Hz(self,z):
+            '''
+            Converts redshift to Hubble parameter in km/s/Mpc
+            
+            Parameters
+            ----------
+            z: xp.array
+                Redshift
+            
+            Reutrns
+            -------
+            Hz: xp.array
+                Hubble parameter in km/s/Mpc
+            ''' 
+            self._checkz(z)
+            origin = z.shape
+            xp = get_module_array(z)
+            
+            if iscupy(z):
+                log10_z = self.log10_z_gpu
+                log10_Hz_at_z = self.log10_Hz_at_z_gpu
+            else:
+                log10_z = self.log10_z_cpu
+                log10_Hz_at_z = self.log10_Hz_at_z_cpu
+            
+            ravelled=xp.ravel(xp.log10(z))
+            interpo=xp.interp(ravelled,log10_z,log10_Hz_at_z)
+            return xp.reshape(10**interpo,origin)
     
     def z2Vc(self,z):
         '''
@@ -232,8 +261,9 @@ class astropycosmology(base_cosmology):
         
         self.log10_dVc_dzdOmega_cpu=np.log10(astropy_cosmo.differential_comoving_volume(self.z_cpu).value)-9. # Conversion from Mpc to Gpc
         self.log10_Vc_cpu=np.log10(astropy_cosmo.comoving_volume(self.z_cpu).value)-9. # Conversion to Gpc
-        self.log10_dl_at_z_cpu=np.log10(astropy_cosmo.luminosity_distance(self.z_cpu).value)
-        self.log10_ddl_by_dz_cpu=np.log10((np.power(10.,self.log10_dl_at_z_cpu)/(1.+self.z_cpu))+COST_C*(1.+self.z_cpu)/astropy_cosmo.H(self.z_cpu).value)
+        self.log10_dl_at_z_cpu = np.log10(astropy_cosmo.luminosity_distance(self.z_cpu).value)
+        self.log10_Hz_at_z_cpu = np.log10(astropy_cosmo.H(self.z_cpu).value)
+        self.log10_ddl_by_dz_cpu=np.log10((np.power(10.,self.log10_dl_at_z_cpu)/(1.+self.z_cpu))+COST_C*(1.+self.z_cpu)/np.power(10.,self.log10_Hz_at_z_cpu))
         
         if is_there_cupy():
             
@@ -241,6 +271,7 @@ class astropycosmology(base_cosmology):
             self.log10_Vc_gpu=np2cp(self.log10_Vc_cpu)
             self.log10_dl_at_z_gpu=np2cp(self.log10_dl_at_z_cpu)
             self.log10_ddl_by_dz_gpu=np2cp(self.log10_ddl_by_dz_cpu)
+            self.log10_Hz_at_z_gpu=np2cp(self.log10_Hz_at_z_cpu)
 
 # LVK Reviewed
 class extraD_astropycosmology(astropycosmology):
@@ -388,7 +419,8 @@ class alphalog_astropycosmology(astropycosmology):
 
 
 class galaxy_MF(object):
-    def __init__(self,band=None,Mmin=None,Mmax=None,Mstar=None,alpha=None,phistar=None,Q = None, P = None, z0 = None):
+    def __init__(self, band=None,Mmin=None,Mmax=None,Mstar=None,alpha=None,phistar=None, Q=None, P=None, R=None, z0=None,
+                 LLstarcut=None):
         '''
         A class to handle the Schechter function in absolute magnitude. The parametrization for the Schecter function evolution is taken from
         1111.0166
@@ -396,29 +428,54 @@ class galaxy_MF(object):
         Parameters
         ----------
         band: string
-            W1, K or bJ band. Others are not implemented
-        Mmin, Mmax,Mstar,alpha,phistar: float
+            W1-glade+, K-glade+, bJ-glade+, g-upglade, r-upglade or W1-upglade band. Others are not implemented
+        Mmin, Mmax,Mstar,alpha,phistar,Q,P and z0: float
             Minimum, maximum absolute magnitude. Knee-absolute magnitude (for h=1), Powerlaw factor and galaxy number density per Gpc-3 
+        LLstarcut: float
+            L/L* where to cut the Schechter function, must be brighter than faint end
         '''
         # Note, we convert phistar to Gpc-3
         if band is None:
-            self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = Mmin,Mmax,Mstar,alpha,phistar, Q, P, z0
+            self.Mmin, self.Mmax, self.Mstar, self.alpha, self.phistar, self.Q, self.P, self.R, self.z0 = Mmin, Mmax, Mstar, alpha, phistar, Q, P, R, z0
         else:
             if (band=='W1-glade+') | (band=='W1-upglade'):
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -28, -16.6, -24.09, -1.12, 1.45e-2*1e9, 0. , 0., 0.1
+                self.Mmin, self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -28, -16.6, -24.09, -1.12, 1.45e-2*1e9, 0. , 0., 0., 0.1
             elif band=='bJ-glade+':
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -22.00, -16.5, -19.66, -1.21, 1.61e-2*1e9, 0., 0., 0.1
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -22.00, -16.5, -19.66, -1.21, 1.61e-2*1e9, 0., 0., 0., 0.1
             elif band=='K-glade+':
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -27.0, -19.0, -23.39, -1.09, 1.16e-2*1e9, 0., 0., 0.1
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -27.0, -19.0, -23.39, -1.09, 1.16e-2*1e9, 0., 0., 0., 0.1
             elif band=='g-upglade':
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -24.0, -17.0, -20.14, -1.07, 1.62e-2*1e9, 0., 0., 0.1
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R,self.z0 = -24.0, -17.0, -20.14, -1.07, 1.62e-2*1e9, 0., 0., 0., 0.1
             elif band=='r-upglade':
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -24.0, -17.0, -20.64, -1.09, 1.43e-2*1e9, 0., 0., 0.1
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -24.0, -17.0, -20.64, -1.09, 1.43e-2*1e9, 0., 0., 0., 0.1
             elif band=='W1-upglade':
-                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.z0 = -26.0, -20.0, -23.80, -1.14, 0.86e-2*1e9, 0., 0., 0.1
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R,self.z0 = -26.0, -20.0, -23.80, -1.14, 0.86e-2*1e9, 0., 0., 0., 0.1
+            elif band=='j-euclid':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -24.0, -19, -22.62, -1.27, 4.62e-03*1e9, 0., 0., 0., 0.1
+            elif band=='h-euclid':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self. Q, self.P, self.R, self.z0 = -24.0, -19, -22.98, -1.22, 4.63e-03*1e9, 0., 0., 0., 0.1
+            elif band=='y-euclid':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P,self.R, self.z0 = -24.0, -19,-22.35, -1.34, 4.39e-03*1e9, 0., 0., 0., 0.1
+            elif band=='vis-euclid':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R, self.z0 = -23.41, -18., -21.53, -1.40, 0.36e-02*1e9, 0., 0.,0., 0.1
+            elif band=='vis-euclid-evo':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R, self.z0 = -23.21, -18, -21.75, -1.42, 0.37e-02*1e9, -1.14, -1.01, 0.85, 0.45
+            elif band=='vis-q1-euclid':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R, self.z0 = -23.98, -18, -22.06, -1.6, 0.26e-02*1e9, 0., 0., 0., 0.1
+            elif band=='vis-q1-euclid-evo':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R, self.z0 = -23.91, -18, -22.18, -1.57, 0.19e-02*1e9, -1.14, 3.20, 1.28, 0.03
+            elif band=='r-DES' or band=='r-DELVE':
+                self.Mmin,self.Mmax,self.Mstar,self.alpha,self.phistar, self.Q, self.P, self.R, self.z0 = -24.46, -18, -21.1, -1.17, 1.28e-02*1e9, 0., 0., 0., 0.1
             else:
                 raise ValueError('Band not known')
                 
+        if LLstarcut is not None:
+            Mmax_try = self.Mstar-2.5*np.log10(LLstarcut)
+            if Mmax_try>self.Mmax:
+                raise ValueError('The maximum L/L* cut you can apply is {:.3f} L/L*'.format(10**((self.Mstar-self.Mmax)/2.5)))
+            self.Mmax = Mmax_try
+            
+
     def build_MF(self,cosmology):
         '''
         Build the Magnitude function
@@ -444,13 +501,13 @@ class galaxy_MF(object):
             redshift
         '''
         sx = get_module_array_scipy(z)
-        phistarobs, Mstarobs = self.get_evol_phi_Mstar(z)
+        phistarobs, Mstarobs, alphaobs = self.get_evol_phi_Mstar_alpha(z)
         xmax=np.power(10.,0.4*(Mstarobs-self.Mminobs))
         xmin=np.power(10.,0.4*(Mstarobs-self.Mmaxobs))
         # Check if you need to replace this with a numerical integral.
-        return phistarobs*sx.special.gamma(self.alpha+1)*(sx.special.gammainc(self.alpha+1,xmax)-sx.special.gammainc(self.alpha+1,xmin))
-
-    def get_evol_phi_Mstar(self,z):
+        return phistarobs*sx.special.gamma(alphaobs+1)*(sx.special.gammainc(alphaobs+1,xmax)-sx.special.gammainc(alphaobs+1,xmin))
+        
+    def get_evol_phi_Mstar_alpha(self,z):
         '''
         Returns the Schecter function phistar and Mstar parameters evolved in redshift.
         The parametrization of evolution is Eq. 5 https://arxiv.org/pdf/1111.0166
@@ -462,7 +519,7 @@ class galaxy_MF(object):
         '''
         # To do, should we add a check Mmin<Mstar<Mmax?
         xp = get_module_array(z)
-        return self.phistarobs*xp.power(10.,0.4*self.P*z), self.Mstarobs-self.Q*(z-self.z0)
+        return self.phistarobs*xp.power(10.,self.P*(z-self.z0)), self.Mstarobs+self.Q*(z-self.z0), self.alpha+self.R*(z-self.z0)
 
     def log_evaluate(self,M,z):
         '''
@@ -480,10 +537,10 @@ class galaxy_MF(object):
         log of the Sch function
         '''
         xp = get_module_array(M)
-        phistarobs, Mstarobs = self.get_evol_phi_Mstar(z)
+        phistarobs, Mstarobs, alphaobs = self.get_evol_phi_Mstar_alpha(z)
         
         toret=xp.log(0.4*xp.log(10)*phistarobs)+ \
-        ((self.alpha+1)*0.4*(Mstarobs-M))*xp.log(10.)-xp.power(10.,0.4*(Mstarobs-M))
+        ((alphaobs+1)*0.4*(Mstarobs-M))*xp.log(10.)-xp.power(10.,0.4*(Mstarobs-M))
         toret[(M<self.Mminobs) | (M>self.Mmaxobs)]=-xp.inf
         return toret
 
@@ -588,35 +645,41 @@ class galaxy_MF(object):
             self.effective_density_interpolant_gpu=np2cp(self.effective_density_interpolant[::-1])
             self.xvector_interpolant_gpu=np2cp(self.Mstar-Mvector_interpolant[::-1])
         
-    def background_effective_galaxy_density(self,Mthr,z):
-        '''Returns the effective galaxy density, i.e. dN_{gal,eff}/dVc, the effective number is given by the luminosity weights.
-        This is Eq. 2.37 on the Overleaf documentation
-        
-        Parameters
-        ----------
-        Mthr: xp.array
-            Absolute magnitude threshold (faint) used to compute the integral
-        '''
-        
-        origin=Mthr.shape
-        xp = get_module_array(Mthr)
-        phis, Mstarobs = self.get_evol_phi_Mstar(z)
-        ravelled = xp.ravel(Mstarobs-Mthr)
-        # Schecter function is 0 outside intervals that's why we set limit on boundaries
-        
-        if iscupy(Mthr):
-            xvector_interpolant=self.xvector_interpolant_gpu
-            effective_density_interpolant=self.effective_density_interpolant_gpu
-        else:
-            xvector_interpolant=self.xvector_interpolant_cpu
-            effective_density_interpolant=self.effective_density_interpolant_cpu
+    def background_effective_galaxy_density(self, Mthr, z, Msat=None):
+            '''
+            Returns the effective galaxy density dN_{gal,eff}/dVc.
             
-        outp=phis*xp.interp(ravelled,xvector_interpolant,effective_density_interpolant
-                           ,left=effective_density_interpolant[0],right=effective_density_interpolant[-1])
-        return xp.reshape(outp,origin)
+            Parameters
+            ----------
+            Mthr: xp.array
+                Absolute magnitude threshold (faint limit).
+            Msat: float or xp.array, optional
+                Saturation magnitude (bright limit). If None, integrates from -infinity.
+            '''
+            origin = Mthr.shape
+            xp = get_module_array(Mthr)
+            phis, Mstarobs, alphaobs= self.get_evol_phi_Mstar_alpha(z)
 
+            if iscupy(Mthr):
+                x_int = self.xvector_interpolant_gpu
+                eff_int = self.effective_density_interpolant_gpu
+            else:
+                x_int = self.xvector_interpolant_cpu
+                eff_int = self.effective_density_interpolant_cpu
 
+            x_thr = xp.ravel(Mstarobs - Mthr)
+            n_thr = xp.interp(x_thr, x_int, eff_int, left=eff_int[0], right=eff_int[-1])
 
+            
+            if Msat is not None:
+                x_sat = xp.ravel(Mstarobs- Msat)
+                n_sat = eff_int[-1]-xp.interp(x_sat, x_int, eff_int, left=eff_int[0], right=eff_int[-1])
+                outp=xp.zeros_like(x_sat)
+                outp=xp.where(Msat<Mthr, phis * (n_thr+n_sat), phis * n_thr)
+            else:
+                outp = phis * n_thr
+
+            return xp.reshape(outp, origin)
 
 # LVK Reviewed
 class basic_redshift_rate(object):
@@ -739,6 +802,7 @@ class log_powerlaw_absM_rate(basic_absM_rate):
         toret= self.epsilon*0.4*(sch.Mstarobs-M)*xp.log(10)
         # Note Galaxies fainter than the Schechter limit are assumed to have CBC rate 0.
         # Note Galaxies brighter are kept even if incosistent with Schechter limit 
-        toret[(M>sch.Mmaxobs)]=-xp.inf
+        #toret[(M>sch.Mmaxobs)]=-xp.inf
+        toret[(M < sch.Mminobs) | (M > sch.Mmaxobs)] = -xp.inf
         return toret
 

@@ -1262,10 +1262,11 @@ class BrokenPowerLawTripleMultiPeak(basic_1dimpdf):
         self.TG3=TruncatedGaussian(meang3,sigmag3,ming3,maxg3)
 
     def _log_pdf(self, x):
+        # fixed the weight of G2
         xp = get_module_array(x) 
         log_bpl = xp.log1p(-self.lambdag) + self.BPL.log_pdf(x)
         log_g1  = xp.log(self.lambdag) + xp.log(self.lambda1) + self.TG1.log_pdf(x)
-        log_g2  = xp.log(self.lambdag) + xp.log1p(-self.lambda1) + self.TG2.log_pdf(x)
+        log_g2  = xp.log(self.lambdag) + xp.log1p(-self.lambda1) + xp.log(self.lambda2) + self.TG2.log_pdf(x)
         log_g3  = xp.log(self.lambdag) + xp.log1p(-self.lambda1) + xp.log1p(-self.lambda2) + self.TG3.log_pdf(x)
         return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_bpl,log_g1),log_g2),log_g3)
     
@@ -2046,6 +2047,10 @@ class QuadruplePowerLaw(basic_1dimpdf):
         return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c), log_pl_d)
 
 
+# ------------------------------------ #
+#          B-splines models            #
+# ------------------------------------ #
+
 class logBspline(basic_1dimpdf):
 
     def __init__(self, minval, maxval, n_basis, degree, spacing, spline_variable, **coeffs):
@@ -2062,7 +2067,7 @@ class logBspline(basic_1dimpdf):
 
     def _setup_grid_and_knots(self):
         """
-        Recompute knots and precompute B-spline basis grid.
+        Initialises knots and precompute B-spline grid for normalisation.
         Uses self.spacing ("log" or "uniform") to control spacing type.
         """
         # Building the knots sequence and the integration grid depending on spacing option.

@@ -3,7 +3,7 @@ import os as os
 import numpy as np
 from .cupy_pal import get_module_array
 
-def write_condor_files(home_folder,uname='simone.mastrogiovanni',
+def write_condor_files(home_folder,uname='sarah.ferraiuolo',
 agroup='ligo.dev.o4.cbc.hubble.icarogw',memory=10000,cpus=1,disk=10000):
     '''
     This function looks for all the *.py files in a folder and write a set of condor files
@@ -39,18 +39,21 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw',memory=10000,cpus=1,disk=10000):
 
             f = open(home_folder+fname+'.sub', 'w')
             f.write('universe = vanilla\n')
-            f.write('getenv = True\n')
             f.write('executable = '+home_folder+fname+'.sh\n')
             f.write('accounting_group = '+agroup+'\n')
             f.write('accounting_group_user = '+uname)
             f.write('\n')
-            f.write('request_memory ='+str(memory)+'M\n')
+            f.write('request_memory ='+str(memory)+'\n')
             f.write('request_cpus ='+str(cpus)+'\n')
-            f.write('request_disk ='+str(disk)+'M\n')    
+            f.write('request_disk ='+str(disk)+'\n')    
             f.write('output = '+home_folder+fname+'.stdout\n')
             f.write('error = '+home_folder+fname+'.stderr\n')
             f.write('log = '+home_folder+fname+'.log\n')
+            f.write('stream_output = True\n')
+            f.write('stream_error = True\n')
             f.write('Requirements = TARGET.Dual =!= True\n')
+            f.write('MY.flock_local = True\n')
+            f.write('MY.DESIRED_Sites = "none"\n')
             f.write('queue\n')
             f.close()
             _os.system('chmod a+x '+home_folder+'*.sh')
@@ -93,7 +96,7 @@ def check_posterior_samples_and_prior(posterior_samples, prior):
         raise ValueError('Prior can not have 0 values')
     return None
 
-def write_condor_files_catalog(home_folder,outfolder,nside,uname='simone.mastrogiovanni',
+def write_condor_files_catalog(home_folder,outfolder,catfile, fields_to_take, nside,uname='sarah.ferraiuolo',
 agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     '''
     Writes the python scripts and condor files to pixelize a galaxy catalog.
@@ -123,9 +126,16 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     fp.write('import h5py \n')
     fp.write('outfolder = \'{:s}\' \n'.format(outfolder))
     fp.write('nside = {:d} \n'.format(nside))
-    fp.write('with h5py.File(\'\',\'r\') as cat:\n')
-    fp.write('\ticarogw.catalog.create_pixelated_catalogs(outfolder,nside,{key:cat[key] for key in [\'\']})\n')
+    fp.write('fields_to_take = [')
+    for i,ff in enumerate(fields_to_take):
+        fp.write('\'{:s}\''.format(ff))
+        if i!=(len(fields_to_take)-1):
+            fp.write(', ')
+    fp.write(']\n')
+    fp.write('with h5py.File(\'{:s}\',\'r\') as cat:\n'.format(catfile))
+    fp.write('\ticarogw.catalog.create_pixelated_catalogs(outfolder,nside,{key:cat[key] for key in fields_to_take})\n')
     fp.write('icarogw.catalog.clear_empty_pixelated_files(outfolder,nside) \n')
+    fp.write('print(\'All done!\') \n')
     fp.close()
         
     f = open(os.path.join(home_folder,'make_pixel_files.sh'),'w')
@@ -140,7 +150,6 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f = open(os.path.join(home_folder,'make_pixel_files.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = make_pixel_files.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -151,12 +160,13 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     f.write('output = logs/make_pixel_files.stdout \n')
     f.write('error = logs/make_pixel_files.stderr \n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue\n')
     f.close()
 
 
-def write_condor_files_nan_removal_mthr_computation(home_folder,outfolder, fields_to_take, grouping,apparent_magnitude_flag,nside_mthr,mthr_percentile,Nintegration,Numsigma,zcut,NumJobs,uname='simone.mastrogiovanni',
-agroup='ligo.dev.o4.cbc.hubble.icarogw'):
+def write_condor_files_nan_removal_mthr_computation(home_folder,outfolder, fields_to_take, grouping,apparent_magnitude_flag,nside_mthr,mthr_percentile,Nintegration,Numsigma,zcut,NumJobs,msat=None, mthr_fixed=None, uname='sarah.ferraiuolo',agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     '''
     Writes the python scripts and condor files to removes NaNs and calculate apparent magnitude threshold cut for galaxy catalog
@@ -218,6 +228,7 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     fp.write('filled_pixels = filled_pixels[bot_pix:top_pix] \n')
     fp.write('for pix in tqdm(filled_pixels,desc=\'Cleaning pixel\'):\n')
     fp.write('\ticarogw.catalog.remove_nans_pixelated_files(outfolder,pix,fields_to_take,grouping)\n')
+    fp.write('print(\'All done!\') \n')
     fp.close()
 
     f = open(os.path.join(home_folder,'clear_NaNs.sh'),'w')
@@ -232,7 +243,6 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f = open(os.path.join(home_folder,'clear_NaNs.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = clear_NaNs.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -244,7 +254,11 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f.write('output = logs/clear_nans_$(Item)_$(Item2).stdout \n')
     f.write('error = logs/clear_nans_$(Item)_$(Item2).stderr \n')
+    f.write('stream_output = True\n')
+    f.write('stream_error = True\n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')    
     f.write('queue Item, Item2 from {:s}\n'.format(os.path.join(home_folder,'queue_NaN.txt')))
     f.close()
 
@@ -268,15 +282,18 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
         fp.write('Nintegration =  {:d} \n'.format(Nintegration))
     fp.write('Numsigma =  {:d} \n'.format(Numsigma))
     fp.write('zcut =  {:f} \n'.format(zcut))
+    fp.write('msat = {:s} \n'.format(str(msat)))
+    fp.write('mthr_fixed = {:s} \n'.format(str(mthr_fixed)))
     fp.write('bot_pix = int(sys.argv[1])\n')
     fp.write('top_pix = int(sys.argv[2])\n')
     fp.write('filled_pixels = np.genfromtxt(\'{:s}\').astype(int) \n'.format(
         os.path.join(outfolder,'filled_pixels.txt')))
     fp.write('filled_pixels = filled_pixels[bot_pix:top_pix] \n')
     fp.write('for pix in tqdm(filled_pixels,desc=\'Calculating apparent magnitude\'):\n')
-    fp.write('\ticarogw.catalog.calculate_mthr_pixelated_files(outfolder,pix,apparent_magnitude_flag,grouping,nside_mthr,mthr_percentile=mthr_percentile)\n')
+    fp.write('\ticarogw.catalog.calculate_mthr_pixelated_files(outfolder,pix,apparent_magnitude_flag,grouping,nside_mthr,mthr_percentile=mthr_percentile, msat=msat, mthr_fixed=mthr_fixed)\n')
     fp.write('for pix in tqdm(filled_pixels,desc=\'Calculating redshift grid\'):\n')
     fp.write('\ticarogw.catalog.get_redshift_grid_for_files(outfolder,pix,grouping,cosmo_ref,Nintegration=Nintegration,Numsigma=Numsigma,zcut=zcut)\n')
+    fp.write('print(\'All done!\') \n')
 
     f = open(os.path.join(home_folder,'calc_mthr_and_grid.sh'),'w')
     f.write('#!/bin/bash')
@@ -290,7 +307,6 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f = open(os.path.join(home_folder,'calc_mthr_and_grid.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = calc_mthr_and_grid.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -303,6 +319,8 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     f.write('output = logs/calc_mthr_and_grid_$(Item)_$(Item2).stdout \n')
     f.write('error = logs/calc_mthr_and_grid_$(Item)_$(Item2).stderr \n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue Item, Item2 from {:s}\n'.format(os.path.join(home_folder,'queue_NaN.txt')))
     f.close()
     
@@ -310,7 +328,7 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     os.system('chmod a+x '+os.path.join(home_folder,'*.sh'))    
 
 
-def write_condor_files_initialize_icarogw_catalog(home_folder,outfolder, outfile,grouping ,uname='simone.mastrogiovanni', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
+def write_condor_files_initialize_icarogw_catalog(home_folder,outfolder, outfile,grouping ,uname='sarah.ferraiuolo', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     '''
     Writes the python scripts and condor files to create the icarogw file
 
@@ -336,6 +354,7 @@ def write_condor_files_initialize_icarogw_catalog(home_folder,outfolder, outfile
     fp.write('outfile = \'{:s}\' \n'.format(outfile))
     fp.write('grouping = \'{:s}\' \n'.format(grouping))
     fp.write('icarogw.catalog.initialize_icarogw_catalog(outfolder,outfile,grouping)\n')
+    fp.write('print(\'All done!\') \n')
 
     f = open(os.path.join(home_folder,'initialize_catalog.sh'),'w')
     f.write('#!/bin/bash')
@@ -349,7 +368,6 @@ def write_condor_files_initialize_icarogw_catalog(home_folder,outfolder, outfile
 
     f = open(os.path.join(home_folder,'initialize_catalog.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = initialize_catalog.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -359,13 +377,17 @@ def write_condor_files_initialize_icarogw_catalog(home_folder,outfolder, outfile
     f.write('request_disk = 4G \n')    
     f.write('output = logs/initialize_catalog.stdout \n')
     f.write('error = logs/initialize_catalog.stderr \n')
+    f.write('stream_output = True\n')
+    f.write('stream_error = True\n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue\n')
     f.close()
 
     os.system('chmod a+x '+os.path.join(home_folder,'*.sh'))    
 
-def write_condor_files_calculate_interpolant(home_folder,outfolder,grouping, subgrouping,band,epsilon,NumJobs,ptype='gaussian',uname='simone.mastrogiovanni',
+def write_condor_files_calculate_interpolant(home_folder,outfolder,grouping, subgrouping,band,epsilon,NumJobs,ptype='gaussian',uname='sarah.ferraiuolo',
 agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     '''
     Writes the python scripts and condor files to removes NaNs and calculate apparent magnitude threshold cut for galaxy catalog
@@ -428,6 +450,7 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     fp.write('filled_pixels = filled_pixels[bot_pix:top_pix] \n')
     fp.write('for pix in tqdm(filled_pixels,desc=\'Calculating interpolant\'):\n')
     fp.write('\ticarogw.catalog.calculate_interpolant_files(outfolder,z_grid,pix,grouping,subgrouping,band,cosmo_ref,epsilon,ptype=ptype)\n')
+    fp.write('print(\'All done!\') \n')
     fp.close()
 
     f = open(os.path.join(home_folder,'calc_interpolant.sh'),'w')
@@ -442,7 +465,6 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f = open(os.path.join(home_folder,'calc_interpolant.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = calc_interpolant.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -454,14 +476,18 @@ agroup='ligo.dev.o4.cbc.hubble.icarogw'):
 
     f.write('output = logs/calc_interpolant_$(Item)_$(Item2).stdout \n')
     f.write('error = logs/calc_interpolant_$(Item)_$(Item2).stderr \n')
+    f.write('stream_output = True\n')
+    f.write('stream_error = True\n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue Item, Item2 from {:s}\n'.format(os.path.join(home_folder,'queue_interpolant.txt')))
     f.close()
 
     
     os.system('chmod a+x '+os.path.join(home_folder,'*.sh'))   
 
-def write_condor_files_finish_catalog(home_folder,outfolder, outfile,grouping, subgrouping, uname='simone.mastrogiovanni', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
+def write_condor_files_finish_catalog(home_folder,outfolder, outfile,grouping, subgrouping, zsat=None, msat=None, uname='sarah.ferraiuolo', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     '''
     Writes the python scripts to finish the icarogw catalog given the files with interpolants
     
@@ -489,9 +515,12 @@ def write_condor_files_finish_catalog(home_folder,outfolder, outfile,grouping, s
     fp.write('outfile = \'{:s}\' \n'.format(outfile))
     fp.write('grouping = \'{:s}\' \n'.format(grouping))
     fp.write('subgrouping = \'{:s}\' \n'.format(subgrouping))
-    fp.write('icat = icarogw.catalog.icarogw_catalog(outfile,grouping,subgrouping)\n')
+    fp.write('zsat = {:s} \n'.format(str(zsat)))
+    fp.write('msat = {:s} \n'.format(str(msat)))
+    fp.write('icat = icarogw.catalog.icarogw_catalog(outfile,grouping,subgrouping, zsat, msat)\n')
     fp.write('icat.build_from_pixelated_files(outfolder)\n')
     fp.write('icat.save_to_hdf5_file()\n')
+    fp.write('print(\'All done!\') \n')
  
     f = open(os.path.join(home_folder,'finish_catalog.sh'),'w')
     f.write('#!/bin/bash')
@@ -505,7 +534,6 @@ def write_condor_files_finish_catalog(home_folder,outfolder, outfile,grouping, s
 
     f = open(os.path.join(home_folder,'finish_catalog.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = finish_catalog.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -515,15 +543,19 @@ def write_condor_files_finish_catalog(home_folder,outfolder, outfile,grouping, s
     f.write('request_disk = 4G \n')    
     f.write('output = logs/finish_catalog.stdout \n')
     f.write('error = logs/finish_catalog.stderr \n')
+    f.write('stream_output = True\n')
+    f.write('stream_error = True\n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue\n')
     f.close()
 
     os.system('chmod a+x '+os.path.join(home_folder,'*.sh'))    
 
-def write_all_scripts_catalog(home_folder,outfolder,nside,fields_to_take,grouping,apparent_magnitude_flag,
+def write_all_scripts_catalog(home_folder,outfolder,catfile,nside,fields_to_take,grouping,apparent_magnitude_flag,
                             nside_mthr,mthr_percentile,Nintegration,Numsigma,zcut,outfile,subgrouping,
-                            band, epsilon, NumJobs,uname='simone.mastrogiovanni', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
+                            band, epsilon, NumJobs, zsat=None, msat=None, mthr_fixed=None, uname='sarah.ferraiuolo', agroup='ligo.dev.o4.cbc.hubble.icarogw'):
     '''
     A Driver to write all the python scripts required to build the galaxy catalog. It also creates a dag file to produce the catalog on condor
 
@@ -568,7 +600,7 @@ def write_all_scripts_catalog(home_folder,outfolder,nside,fields_to_take,groupin
     '''
 
     # Write the condor files for the the pixelated catalog files
-    write_condor_files_catalog(home_folder=home_folder,outfolder=outfolder,nside=nside)
+    write_condor_files_catalog(home_folder=home_folder,outfolder=outfolder, catfile=catfile, fields_to_take=fields_to_take,nside=nside)
 
     fp = open(os.path.join(home_folder,'get_scripts.py'),'w')
     fp.write('import icarogw \n')
@@ -593,17 +625,20 @@ def write_all_scripts_catalog(home_folder,outfolder,nside,fields_to_take,groupin
     fp.write('zcut = {:f} \n'.format(zcut))
     fp.write('outfile = \'{:s}\' \n'.format(outfile))
     fp.write('subgrouping = \'{:s}\' \n'.format(subgrouping))
+    fp.write('zsat = {:s} \n'.format(str(zsat)))
+    fp.write('msat = {:s} \n'.format(str(msat)))
+    fp.write('mthr_fixed = {:s} \n'.format(str(mthr_fixed)))
     fp.write('band = \'{:s}\' \n'.format(band))
     fp.write('epsilon = {:f} \n'.format(epsilon))
     fp.write('NumJobs = {:d} \n'.format(NumJobs))
     fp.write('''
-# Writhe the condor files for NaNs and mthr computation
+# Write the condor files for NaNs and mthr computation
 icarogw.utils.write_condor_files_nan_removal_mthr_computation(
 home_folder=home_folder,
 outfolder=outfolder,
 fields_to_take=fields_to_take,
 grouping=grouping,apparent_magnitude_flag=apparent_magnitude_flag,
-nside_mthr=nside_mthr,mthr_percentile=mthr_percentile,Nintegration=Nintegration,Numsigma=Numsigma,zcut=zcut,NumJobs=NumJobs)
+nside_mthr=nside_mthr,mthr_percentile=mthr_percentile,Nintegration=Nintegration,Numsigma=Numsigma,zcut=zcut,NumJobs=NumJobs, msat=msat, mthr_fixed=mthr_fixed)
     ''')
     
 
@@ -627,9 +662,10 @@ outfolder=outfolder,grouping=grouping,subgrouping=subgrouping,
     fp.write(
     '''# Write to finish off the catalog
 icarogw.utils.write_condor_files_finish_catalog(home_folder=home_folder,
-outfolder=outfolder,outfile=outfile, grouping=grouping,subgrouping=subgrouping)
+outfolder=outfolder,outfile=outfile, grouping=grouping,subgrouping=subgrouping,zsat=zsat, msat=msat)
 '''
     )
+    fp.write('print(\'All done!\') \n')
 
     fp.close()
 
@@ -645,7 +681,6 @@ outfolder=outfolder,outfile=outfile, grouping=grouping,subgrouping=subgrouping)
 
     f = open(os.path.join(home_folder,'get_scripts.sub'),'w')
     f.write('universe = vanilla\n')
-    f.write('getenv = True\n')
     f.write('executable = get_scripts.sh \n')
     f.write('accounting_group = '+agroup+'\n')
     f.write('accounting_group_user = '+uname)
@@ -655,7 +690,11 @@ outfolder=outfolder,outfile=outfile, grouping=grouping,subgrouping=subgrouping)
     f.write('request_disk = 4G \n')    
     f.write('output = logs/get_scripts.stdout \n')
     f.write('error = logs/get_scripts.stderr \n')
+    f.write('stream_output = True\n')
+    f.write('stream_error = True\n')
     f.write('Requirements = TARGET.Dual =!= True \n')
+    f.write('MY.flock_local = True\n')
+    f.write('MY.DESIRED_Sites = "none"\n')  
     f.write('queue\n')
     f.close()
 

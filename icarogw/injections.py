@@ -63,7 +63,6 @@ class injections(object):
         '''
         xp = get_module_array(self.log_weights)
         sx = get_module_array_scipy(self.log_weights)
-
         mean = xp.exp(sx.special.logsumexp(self.log_weights))/self.ntotal
         var = xp.exp(sx.special.logsumexp(2*self.log_weights))/(self.ntotal**2)-(mean**2)/self.ntotal
         return (mean**2)/var
@@ -99,7 +98,18 @@ class injections(object):
         
         if isinstance(self.prior,np.ndarray):
             self.numpyfy()
-            
+
+    def pixelize_with_mhealpy(self,map):
+
+        theta, phi = np.pi/2-cp2np(self.injections_data_original['declination']), cp2np(self.injections_data_original['right_ascension'])
+        self.injections_data_original['sky_indices'] = map.ang2pix(theta, phi)
+
+        theta, phi = np.pi/2-cp2np(self.injections_data['declination']), cp2np(self.injections_data['right_ascension'])
+        self.injections_data['sky_indices'] = map.ang2pix(theta, phi)
+
+        if isinstance(self.prior,np.ndarray):
+            self.numpyfy()
+
     def update_weights(self,rate_wrapper):
         '''
         This method updates the weights associated to each injection and calculates the detected CBC rate per year in detector frame
