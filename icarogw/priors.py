@@ -3,6 +3,7 @@ from .conversions import L2M, M2L
 import copy
 
 
+#LVK reviewed
 def _notch_filter(mass, mlow, delta_low, mhigh, delta_high, A):
     '''
     This function returns a notch filter based on the one defined in eq. (4) of https://arxiv.org/pdf/2111.03498.pdf, but using low and high pass filters based on the S
@@ -27,6 +28,7 @@ def _notch_filter(mass, mlow, delta_low, mhigh, delta_high, A):
     to_ret = 1-A*_highpass_filter(mass,mlow,delta_low)*_lowpass_filter(mass,mhigh,delta_high)
     return to_ret
 
+#LVK reviewed
 def _lowpass_filter(mass, mmax, delta_max):
     '''
     This function returns a low pass filter based on the S function defined above. Adapts the filter defined in eq. (2) of https://arxiv.org/pdf/2111.03498.pdf with the S function itself
@@ -66,31 +68,10 @@ def _lowpass_filter(mass, mmax, delta_max):
     to_ret[select_one]=1.
     return to_ret
 
-def _mixed_sigmoid_function(x, xt, delta_xt, mix_x0):
-    '''
-    A Window function that starts from a float and goes to 0
-
-    Parameters
-    ----------
-    x: np.array
-        Array at which evaluate the window
-    xt: float/np.array
-        Transition point for the window
-    delta_xt: float/np.array
-        Width of the transition
-    mix_x0: float/np.array
-        Initial value of the window, then it goes to 0.
-
-    Returns
-    -------
-    Values of the window
-    '''
-    sigma = mix_x0 / (1 + np.exp((x-xt)/delta_xt))
-    return sigma
-
 def _mixed_double_sigmoid_function(x, xt, delta_xt, mix_x0, mix_x1):
     '''
-    A Window function that starts from a float and goes to 0
+    A Window function that starts from mix_x0 at x=0 and goes to mix_z1 at x=1,
+    with a sigmoid transition centered at xt with width delta_xt.
 
     Parameters
     ----------
@@ -101,26 +82,29 @@ def _mixed_double_sigmoid_function(x, xt, delta_xt, mix_x0, mix_x1):
     delta_xt: float/np.array
         Width of the transition
     mix_x0: float/np.array
-        Initial value of the window, then it goes to 0.
+        Initial value of the window at x=0
+    mix_x1: float/np.array
+        Final value of the window at x=1
 
     Returns
     -------
     Values of the window
     '''
-    sigma = sigma =  mix_x1 + (mix_x0 - mix_x1) / (1 + np.exp((x-xt) / delta_xt))
-    return sigma
+    func = mix_x1 + (mix_x0 - mix_x1) / (1 + np.exp((x-xt) / delta_xt))
+    return func
 
 def _mixed_linear_function(x, mix_x0, mix_x1):
     '''
-    A Window function that starts from mix_0 and linearly evolves (x=1 f=miz_x1)
+    A Window function that starts from mix_0 at x=0 and linearly evolves to mix_x1 at x=1.
+
     Parameters
     ----------
     x: np.array
         Array at which evaluate the window
     mix_x0: float/np.array
-        Initial value of the window at x=0.
-    mix_x0: float/np.array
-        Initial value of the window at x=1.
+        Initial value of the window at x=0
+    mix_x1: float/np.array
+        Final value of the window at x=1
 
     Returns
     -------
@@ -129,13 +113,6 @@ def _mixed_linear_function(x, mix_x0, mix_x1):
     func = (mix_x1 - mix_x0) * x + mix_x0
     return func
 
-def _mixed_linear_sinusoid_function(x, mix_x0, mix_x1, amp, freq):
-    func = ((mix_x1 - mix_x0) * x + mix_x0) + (amp * np.sin(x * freq))
-    return func
-
-def _mixed_quadratic_function(x, mix_x0, mix_x1, x_saddle):
-    func = (mix_x1 - mix_x0)/(1 - 2 * x_saddle) * x * (x - 2 * x_saddle) + mix_x0
-    return func
 
 # LVK Reviewed
 def _highpass_filter(mass, mmin,delta_m):
@@ -360,6 +337,7 @@ class basic_1dimpdf(object):
         randomcdf=np.random.rand(N)
         return np.interp(randomcdf,cdfeval,sarray)
 
+#LVK reviewed
 class paired_2dimpdf(object):
     
     def __init__(self,pdf,pairing_function):
@@ -693,6 +671,7 @@ class LowpassSmoothedProbEvolving(basic_1dimpdf):
         xp = get_module_array(x)
         return xp.exp(self._log_pdf(x))
 
+#LVK reviewed
 class SmoothedPlusDipProb(basic_1dimpdf):
     def __init__(self, originprob, bottomsmooth, topsmooth, leftdip, rightdip, leftdipsmooth, rightdipsmooth, deep):
         '''
@@ -857,40 +836,19 @@ def PL_normfact(minpl,maxpl,alpha):
         norm_fact=(np.power(maxpl,alpha+1.)-np.power(minpl,alpha+1))/(alpha+1)
     return norm_fact
 
-class EvolvingPowerLawPeak(object):
-
-    def __init__(self,mass_wrapper,zt,delta_zt,mu_z0,mu_z1,sigma_z0,sigma_z1):
-        self.mass_wrapper = mass_wrapper
-        self.zt = zt
-        self.delta_zt = delta_zt
-        self.mu_z0 = mu_z0
-        self.mu_z1 = mu_z1
-        self.sigma_z0 = sigma_z0
-        self.sigma_z1 = sigma_z1
-
-    def pdf(self,x,z):
-        xp = get_module_array(x)
-        wz = _lowpass_filter(z,self.zt,self.delta_zt)/_lowpass_filter(xp.array([0.]),self.zt,self.delta_zt)
-        muz = self.mu_z0+self.mu_z1*z
-        sigmaz = self.sigma_z0+self.sigma_z1*z
-        gaussian = (xp.power(2*xp.pi,-0.5)/sigmaz) * xp.exp(-.5*xp.power((x-muz)/sigmaz,2.))
-        toret = wz*self.mass_wrapper.pdf(x) + (1-wz)*gaussian   # w(z)*PL + (1-w(z))*G(mug(z),sigmag(z))
-        return toret
+def PL_normfact_z(minpl,maxpl,alpha):
+    '''
+    Returns the Powerlaw normalization factor
     
-    def log_pdf(self,x,z):
-        xp = get_module_array(x)
-        return xp.log(self.pdf(x,z))
-    
-    def pdf_z_marginalized(self,x,z):
-        xp = get_module_array(x)
-        z_array = np.linspace(z.min(),z.max(),1000)
-        toret   = xp.trapz(self.pdf(x,z), z_array, axis=0)
-        return toret
-    
-    def log_pdf_z_marginalized(self,x,z):
-        xp = get_module_array(x)
-        toret   = xp.log(self.pdf_z_marginalized(x,z))
-        return toret
+    Parameters
+    ----------
+    minpl, maxpl, alpha: Minimum, maximum and power law exponent of the distribution
+    '''
+    if alpha.any() == -1:
+        norm_fact=np.log(maxpl/minpl)
+    else:
+        norm_fact=(np.power(maxpl,alpha+1.)-np.power(minpl,alpha+1))/(alpha+1)
+    return norm_fact
 
 # LVK Reviewed
 class PowerLaw(basic_1dimpdf):
@@ -1132,56 +1090,6 @@ class TruncatedGaussian(basic_1dimpdf):
         min_point = (self.ming-self.meang)/(self.sigmag*xp.sqrt(2.))
         toret = xp.log((0.5*sx.special.erf(max_point)-0.5*sx.special.erf(min_point))/self.norm_fact)
         return toret
-    
-class PositiveGaussian(basic_1dimpdf):
-    
-    def __init__(self,meang,sigmag,ming,maxg):
-        '''
-        Class for a Truncated gaussian probability
-        
-        Parameters
-        ----------
-        meang,sigmag,ming,maxg: float
-            mean, sigma, min value and max value for the gaussian
-        '''
-        super().__init__(ming,maxg)
-        self.meang,self.sigmag,self.ming,self.maxg=meang,sigmag,ming,maxg
-        self.norm_fact= get_gaussian_norm(ming,maxg,meang,sigmag)
-        
-    def _log_pdf(self,x):
-        '''
-        Evaluates the log_pdf
-        
-        Parameters
-        ----------
-        x: xp.array
-            where to evaluate the log_pdf
-        
-        Returns
-        -------
-        log_pdf: xp.array
-        '''
-        xp = get_module_array(x)
-        return xp.log(self.sigmag)-0.5*xp.log(2*xp.pi)-0.5*xp.power((x-self.meang)/self.sigmag,2.)-xp.log(self.norm_fact)
-    
-    def _log_cdf(self,x):
-        '''
-        Evaluates the log_cdf
-        
-        Parameters
-        ----------
-        x: xp.array
-            where to evaluate the log_cdf
-        
-        Returns
-        -------
-        log_cdf: xp.array
-        '''
-        xp = get_module_array(x)
-        sx = get_module_array_scipy(x)
-        max_point = (x-self.meang)/(self.sigmag*xp.sqrt(2.))
-        min_point = (self.ming-self.meang)/(self.sigmag*xp.sqrt(2.))
-        return xp.log((0.5*sx.special.erf(max_point)-0.5*sx.special.erf(min_point))/self.norm_fact)
 
 
 # Overwrite most of the methods of the parent class
@@ -1280,7 +1188,7 @@ class PowerLawGaussian(basic_1dimpdf):
         self.minpl,self.maxpl,self.alpha,self.lambdag,self.meang,self.sigmag,self.ming,self.maxg=minpl,maxpl,alpha,lambdag,meang,sigmag,ming,maxg
         self.PL=PowerLaw(minpl,maxpl,alpha)
         self.TG=TruncatedGaussian(meang,sigmag,ming,maxg)
-        
+
     def _log_pdf(self,x):
         '''
         Evaluates the log_pdf
@@ -1315,7 +1223,52 @@ class PowerLawGaussian(basic_1dimpdf):
         toret=xp.log((1-self.lambdag)*self.PL.cdf(x)+self.lambdag*self.TG.cdf(x))
         return toret
 
+class BrokenPowerLawTripleMultiPeak(basic_1dimpdf):
+    def __init__(self,minpl,maxpl,alpha_1,alpha_2,b,lambdag,lambda1,lambda2,meang1,sigmag1,ming1,maxg1,meang2,sigmag2,ming2,maxg2,meang3,sigmag3,
+                 ming3,maxg3):
+        super().__init__(min(minpl,ming1,ming2,ming3),max(maxpl,maxg1,maxg2,maxg3))
+        self.minpl=minpl
+        self.maxpl=maxpl
+        self.alpha_1=alpha_1
+        self.alpha_2=alpha_2
+        self.b=b
+        self.lambdag=lambdag
+        self.lambda1=lambda1
+        self.lambda2=lambda2
+        self.meang1=meang1
+        self.sigmag1=sigmag1
+        self.meang2=meang2
+        self.sigmag2=sigmag2
+        self.meang3=meang3
+        self.sigmag3=sigmag3
+        self.ming1=ming1
+        self.maxg1=maxg1
+        self.ming2=ming2
+        self.maxg2=maxg2
+        self.ming3=ming3
+        self.maxg3=maxg3
+        self.BPL=BrokenPowerLaw(minpl,maxpl,alpha_1,alpha_2,b)
+        self.TG1=TruncatedGaussian(meang1,sigmag1,ming1,maxg1)
+        self.TG2=TruncatedGaussian(meang2,sigmag2,ming2,maxg2)
+        self.TG3=TruncatedGaussian(meang3,sigmag3,ming3,maxg3)
 
+    def _log_pdf(self, x):
+        # fixed the weight of G2
+        xp = get_module_array(x) 
+        log_bpl = xp.log1p(-self.lambdag) + self.BPL.log_pdf(x)
+        log_g1  = xp.log(self.lambdag) + xp.log(self.lambda1) + self.TG1.log_pdf(x)
+        log_g2  = xp.log(self.lambdag) + xp.log1p(-self.lambda1) + xp.log(self.lambda2) + self.TG2.log_pdf(x)
+        log_g3  = xp.log(self.lambdag) + xp.log1p(-self.lambda1) + xp.log1p(-self.lambda2) + self.TG3.log_pdf(x)
+        return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_bpl,log_g1),log_g2),log_g3)
+    
+    def _log_cdf(self, x):
+        xp = get_module_array(x)
+        bpl_part = (1.-self.lambdag)*self.BPL.cdf(x)
+        g_part =self.TG1.cdf(x)*self.lambdag*self.lambda1 + self.TG2.cdf(x)*self.lambdag*(1-self.lambda1)*self.lambda2 + self.TG3.cdf(x)*self.lambdag*(1-self.lambda1)*(1-self.lambda2)
+        return xp.log(bpl_part+g_part)
+
+
+#LVK reviewed
 class BrokenPowerLawMultiPeak(basic_1dimpdf):
     
     def __init__(self,minpl,maxpl,alpha_1,alpha_2,b,lambdag,lambdaglow,meanglow,sigmaglow,minglow,maxglow,
@@ -1759,3 +1712,632 @@ class piecewise_constant_2d_distribution_normalized():
         
         return (n1, n2)
 
+
+# ------------------------------------ #
+# Used in the Redshift evolving models #
+# ------------------------------------ #
+
+class PowerLawStationary():
+
+    def __init__(self, alpha, mmin, mmax):
+        self.alpha  = - alpha
+        self.minval = mmin
+        self.maxval = mmax
+
+    def log_pdf(self,m):
+        xp = get_module_array(m)
+        powerlaw = self.alpha * xp.log(m) - xp.log(PL_normfact(self.minval, self.maxval, self.alpha))
+        indx = check_bounds_1D(m, self.minval, self.maxval)
+        powerlaw[indx] = -xp.inf
+        return powerlaw
+
+    def pdf(self,m):
+        xp = get_module_array(m)
+        return xp.exp(self.log_pdf(m))
+
+class PowerLawLinear():
+
+    def __init__(self, z, alpha_z0, alpha_z1, mmin_z0, mmin_z1, mmax_z0, mmax_z1):
+        self.alpha_z0 = alpha_z0
+        self.alpha_z1 = alpha_z1
+        self.mmin_z0  = mmin_z0
+        self.mmin_z1  = mmin_z1
+        self.mmax_z0  = mmax_z0
+        self.mmax_z1  = mmax_z1
+        # Linear expansion.
+        self.alpha  = - (self.alpha_z0 + self.alpha_z1 * z)
+        self.minval = self.mmin_z0 + self.mmin_z1 * z
+        self.maxval = self.mmax_z0 + self.mmax_z1 * z
+
+    def log_pdf(self,m):
+        xp = get_module_array(m)
+        powerlaw = self.alpha * xp.log(m) - xp.log(PL_normfact_z(self.minval, self.maxval, self.alpha))
+        indx = check_bounds_1D(m, self.minval, self.maxval)
+        powerlaw[indx] = -xp.inf
+        return powerlaw
+
+    def pdf(self,m):
+        xp = get_module_array(m)
+        return xp.exp(self.log_pdf(m))
+
+class GaussianStationary():
+
+    def __init__(self, mu, sigma, mmin_g):
+        self.mu     = mu
+        self.sigma  = sigma
+        self.mmin_g = mmin_g
+
+    def log_pdf(self,m):
+        xp = get_module_array(m)
+        #sx = get_module_array_scipy(m)
+        #a, b = (self.mmin_g - self.mu) / self.sigma, (xp.inf - self.mu) / self.sigma 
+        gaussian = TruncatedGaussian(self.mu, self.sigma, self.mmin_g, xp.inf)
+        #gaussian = xp.log( sx.stats.truncnorm.pdf(m, a, b, loc = self.mu, scale = self.sigma) )
+        return gaussian._log_pdf(m)
+
+    def pdf(self,m):
+        xp = get_module_array(m)
+        return xp.exp(self.log_pdf(m))
+
+class GaussianLinear():
+
+    def __init__(self, z, mu_z0, mu_z1, sigma_z0, sigma_z1, mmin):
+        self.mu_z0    = mu_z0
+        self.mu_z1    = mu_z1
+        self.sigma_z0 = sigma_z0
+        self.sigma_z1 = sigma_z1
+        self.mmin     = mmin
+        # Linear expansion.
+        self.muz    = self.mu_z0    + self.mu_z1    * z
+        self.sigmaz = self.sigma_z0 + self.sigma_z1 * z
+
+    def log_pdf(self,m):
+        xp = get_module_array(m)
+        #sx = get_module_array_scipy(m)
+        #a, b = (self.mmin - self.muz) / self.sigmaz, (xp.inf - self.muz) / self.sigmaz 
+        gaussian = TruncatedGaussian(self.muz, self.sigmaz, self.mmin, xp.inf)
+        #gaussian = xp.log( sx.stats.truncnorm.pdf(m, a, b, loc = self.muz, scale = self.sigmaz) )
+        return gaussian._log_pdf(m)
+
+    def pdf(self,m):
+        xp = get_module_array(m)
+        return xp.exp(self.log_pdf(m))
+    
+    def return_mu_sigma_z0(self):
+        return self.mu_z0, self.sigma_z0
+    
+    def return_mu_sigma_z( self):
+        return self.muz, self.sigmaz
+
+
+class TriplePowerLaw(basic_1dimpdf):
+    '''
+        Class implementing the mass function model for three stationary PowerLaws.
+
+        Some options are available:
+            - flag_powerlaw_smoothing applies a left window function to the PowerLaws.
+    '''
+
+    def __init__(
+        self, 
+        alpha_a, 
+        mmin_a, 
+        mmax_a, 
+        alpha_b, 
+        mmin_b, 
+        mmax_b, 
+        alpha_c, 
+        mmin_c, 
+        mmax_c, 
+        mix_a, 
+        mix_b, 
+        smooth=False, 
+        delta_m_a=1., 
+        delta_m_b=1., 
+        delta_m_c=1., 
+    ):
+
+        self.alpha_a = alpha_a
+        self.mmin_a = mmin_a
+        self.mmax_a = mmax_a
+        self.alpha_b = alpha_b
+        self.mmin_b = mmin_b
+        self.mmax_b = mmax_b
+        self.alpha_c = alpha_c
+        self.mmin_c = mmin_c
+        self.mmax_c = mmax_c
+        self.mix_a = mix_a
+        self.mix_b = mix_b
+        self.delta_m_a = delta_m_a
+        self.delta_m_b = delta_m_b
+        self.delta_m_c = delta_m_c
+
+        self.powerlaw_class_a = PowerLaw(
+            self.mmin_a, 
+            self.mmax_a, 
+            self.alpha_a, 
+        )
+        self.powerlaw_class_b = PowerLaw(
+            self.mmin_b, 
+            self.mmax_b, 
+            self.alpha_b, 
+        )
+        self.powerlaw_class_c = PowerLaw(
+            self.mmin_c, 
+            self.mmax_c, 
+            self.alpha_c, 
+        )
+
+        if smooth:
+            self.powerlaw_class_a = LowpassSmoothedProb(
+                self.powerlaw_class_a, 
+                self.delta_m_a
+            )
+            self.powerlaw_class_b = LowpassSmoothedProb(
+                self.powerlaw_class_b, 
+                self.delta_m_b
+            )
+            self.powerlaw_class_c = LowpassSmoothedProb(
+                self.powerlaw_class_c, 
+                self.delta_m_c
+            )
+
+        super().__init__(
+            minval=min(
+                self.powerlaw_class_a.minval, 
+                self.powerlaw_class_b.minval, 
+                self.powerlaw_class_c.minval, 
+            ), 
+            maxval=max(
+                self.powerlaw_class_a.maxval, 
+                self.powerlaw_class_b.maxval, 
+                self.powerlaw_class_c.maxval, 
+            ), 
+        )
+
+    def _log_pdf(self, x):
+        xp = get_module_array(x)
+        log_pl_a = self.powerlaw_class_a.log_pdf(x) + xp.log(self.mix_a)
+        log_pl_b = self.powerlaw_class_b.log_pdf(x) + xp.log(self.mix_b)
+        log_pl_c = self.powerlaw_class_c.log_pdf(x) + xp.log(1. - self.mix_a - self.mix_b)
+        return xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c)
+
+    def _log_cdf(self, x):
+        xp = get_module_array(x)
+        log_pl_a = self.powerlaw_class_a.log_cdf(x) + xp.log(self.mix_a)
+        log_pl_b = self.powerlaw_class_b.log_cdf(x) + xp.log(self.mix_b)
+        log_pl_c = self.powerlaw_class_c.log_cdf(x) + xp.log(1. - self.mix_a - self.mix_b)
+        return xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c)
+
+
+class QuadruplePowerLaw(basic_1dimpdf):
+    '''
+        Class implementing the mass function model for three stationary PowerLaws.
+
+        Some options are available:
+            - flag_powerlaw_smoothing applies a left window function to the PowerLaws.
+    '''
+
+    def __init__(
+        self, 
+        alpha_a, 
+        mmin_a, 
+        mmax_a, 
+        alpha_b, 
+        mmin_b, 
+        mmax_b, 
+        alpha_c, 
+        mmin_c, 
+        mmax_c, 
+        alpha_d, 
+        mmin_d, 
+        mmax_d, 
+        mix_a, 
+        mix_b, 
+        mix_c, 
+        smooth=False, 
+        delta_m_a=1., 
+        delta_m_b=1., 
+        delta_m_c=1., 
+        delta_m_d=1.
+    ):
+
+        self.alpha_a = alpha_a
+        self.mmin_a = mmin_a
+        self.mmax_a = mmax_a
+        self.alpha_b = alpha_b
+        self.mmin_b = mmin_b
+        self.mmax_b = mmax_b
+        self.alpha_c = alpha_c
+        self.mmin_c = mmin_c
+        self.mmax_c = mmax_c
+        self.alpha_d = alpha_d
+        self.mmin_d = mmin_d
+        self.mmax_d = mmax_d
+        self.mix_a = mix_a
+        self.mix_b = mix_b
+        self.mix_c = mix_c
+        self.delta_m_a = delta_m_a
+        self.delta_m_b = delta_m_b
+        self.delta_m_c = delta_m_c
+        self.delta_m_d = delta_m_d
+
+        self.powerlaw_class_a = PowerLaw(
+            self.mmin_a, 
+            self.mmax_a, 
+            self.alpha_a, 
+        )
+        self.powerlaw_class_b = PowerLaw(
+            self.mmin_b, 
+            self.mmax_b, 
+            self.alpha_b, 
+        )
+        self.powerlaw_class_c = PowerLaw(
+            self.mmin_c, 
+            self.mmax_c, 
+            self.alpha_c, 
+        )
+        self.powerlaw_class_d = PowerLaw(
+            self.mmin_d, 
+            self.mmax_d, 
+            self.alpha_d, 
+        )
+
+        if smooth:
+            self.powerlaw_class_a = LowpassSmoothedProb(
+                self.powerlaw_class_a, 
+                self.delta_m_a
+            )
+            self.powerlaw_class_b = LowpassSmoothedProb(
+                self.powerlaw_class_b, 
+                self.delta_m_b
+            )
+            self.powerlaw_class_c = LowpassSmoothedProb(
+                self.powerlaw_class_c, 
+                self.delta_m_c
+            )
+            self.powerlaw_class_d = LowpassSmoothedProb(
+                self.powerlaw_class_d, 
+                self.delta_m_d
+            )
+
+        super().__init__(
+            minval=min(
+                self.powerlaw_class_a.minval, 
+                self.powerlaw_class_b.minval, 
+                self.powerlaw_class_c.minval, 
+                self.powerlaw_class_d.minval
+            ), 
+            maxval=max(
+                self.powerlaw_class_a.maxval, 
+                self.powerlaw_class_b.maxval, 
+                self.powerlaw_class_c.maxval, 
+                self.powerlaw_class_d.maxval
+            ), 
+        )
+
+    def _log_pdf(self, x):
+        xp = get_module_array(x)
+        log_pl_a = self.powerlaw_class_a.log_pdf(x) + xp.log(self.mix_a)
+        log_pl_b = self.powerlaw_class_b.log_pdf(x) + xp.log(self.mix_b)
+        log_pl_c = self.powerlaw_class_c.log_pdf(x) + xp.log(self.mix_c)
+        log_pl_d = self.powerlaw_class_d.log_pdf(x) + xp.log(1 - self.mix_a - self.mix_b - self.mix_c)
+        return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c), log_pl_d)
+
+    def _log_cdf(self, x):
+        xp = get_module_array(x)
+        log_pl_a = self.powerlaw_class_a.log_cdf(x) + xp.log(self.mix_a)
+        log_pl_b = self.powerlaw_class_b.log_cdf(x) + xp.log(self.mix_b)
+        log_pl_c = self.powerlaw_class_c.log_cdf(x) + xp.log(self.mix_c)
+        log_pl_d = self.powerlaw_class_d.log_cdf(x) + xp.log(1 - self.mix_a - self.mix_b - self.mix_c)
+        return xp.logaddexp(xp.logaddexp(xp.logaddexp(log_pl_a, log_pl_b), log_pl_c), log_pl_d)
+
+# ------------------------------------ #
+#          B-splines models            #
+# ------------------------------------ #
+
+class logBspline(basic_1dimpdf):
+
+    def __init__(self, minval, maxval, n_basis, degree, spacing, spline_variable, **coeffs):
+        super().__init__(minval, maxval)
+        
+        self.degree = degree
+        self.n_basis = n_basis
+        self.spacing = spacing
+        self.spline_variable = spline_variable
+
+        self.coeffs = np.asarray([0.0] + [coeffs[f'c{i}'] for i in range(1, self.n_basis-1)] + [0.0])
+
+        self._setup_grid_and_knots()
+
+    def _setup_grid_and_knots(self):
+        """
+        Initialises knots and precompute B-spline grid for normalisation.
+        """
+        # Building the knots sequence and the integration grid depending on spacing option.
+        if self.spacing == "log":
+            interior = np.logspace(
+                np.log10(self.minval), 
+                np.log10(self.maxval), 
+                self.n_basis - self.degree + 1
+            )
+            self._x_grid = np.logspace(
+                np.log10(self.minval), 
+                np.log10(self.maxval), 
+                1000
+            )
+        elif self.spacing == "lin":
+            interior = np.linspace(
+                self.minval, 
+                self.maxval, 
+                self.n_basis - self.degree + 1
+            )
+            self._x_grid = np.linspace(
+                self.minval, 
+                self.maxval, 
+                1000
+            )
+        else:
+            raise ValueError(f"Invalid '{self.spacing}' spacing option. Please choose from: log, lin.")
+
+        # Building a clamped knots sequence (i.e. repeated end knots values)
+        t_start, t_end = np.repeat(interior[0], self.degree), np.repeat(interior[-1], self.degree)
+        self.t = np.concatenate([t_start, interior, t_end])
+
+        # Building spline grid for normalisation, depending on the spline_variable option
+        if self.spline_variable == 'log':
+            # print(np.log(self.t), np.diff(np.log(self.t)))
+            _s_grid = sn.interpolate.BSpline(
+                np.log(self.t), self.coeffs, self.degree
+            )(np.log(self._x_grid))
+        elif self.spline_variable == 'lin':
+            _s_grid = sn.interpolate.BSpline(
+                self.t, self.coeffs, self.degree
+            )(self._x_grid)
+        else:
+            raise ValueError(f"Invalid '{self.spline_variable}' spline variable option. Please choose from: log, lin.")
+        self._s_grid = _s_grid
+
+    def eval_spline(self, x):
+        """
+        Evaluate the Bspline at x using scipy interpolant
+        """
+        xp = get_module_array(x)
+        xn = get_module_array_scipy(x)
+        t, coeffs = xp.asarray(self.t), xp.asarray(self.coeffs)
+        # evaluate the spline depending on the spline_variable option
+        if self.spline_variable == 'log':
+            t_local = xp.log(t)
+            x_local = xp.log(x)
+        elif self.spline_variable == 'lin':
+            t_local = t
+            x_local = x
+        else:
+            # Technically useless case, already raised when intialising an instance of the class, kept for consistency
+            raise ValueError(f"Invalid '{self.spline_variable}' spline variable option. Please choose from: log, lin.")
+        interpolant = xn.interpolate.BSpline(t_local, coeffs, self.degree)
+        return interpolant(x_local)
+
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_max = np.max(self._s_grid)
+        integrand = np.exp(self._s_grid - s_max)
+        Z = np.trapezoid(integrand, self._x_grid)
+        return np.log(Z + np.finfo(Z.dtype).tiny) + s_max
+
+    def _log_pdf(self, x, normalize=True):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        if normalize:
+            return self.eval_spline(x) - self.logZ()
+        else:
+            return self.eval_spline(x)
+
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(self._log_pdf(x_interp, normalize=False)), 
+            x = x_interp, 
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))
+
+
+class PowerLaw_logBspline(basic_1dimpdf):
+
+    def __init__(self, alpha, minval, maxval, n_basis, degree, spacing, spline_variable, **coeffs):
+        super().__init__(minval, maxval)
+        self.component_pl = PowerLaw(minpl=minval, maxpl=maxval, alpha=alpha)
+        self.component_spline = logBspline(minval, maxval, n_basis, degree, spacing, spline_variable, **coeffs)
+    
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_grid = self.component_spline._s_grid
+
+        pl_grid = self.component_pl.alpha * np.log(self.component_spline._x_grid)
+
+        tot_grid = s_grid + pl_grid
+        tot_max = np.max(tot_grid)
+        
+        integrand = np.exp(pl_grid + s_grid - tot_max)
+        Z = np.trapezoid(integrand, self.component_spline._x_grid)
+
+        to_ret = np.log(Z + np.finfo(Z.dtype).tiny) + tot_max
+        return to_ret
+
+    def _log_pdf(self, x):
+        return (
+            self.component_pl._log_pdf(x)
+            + self.component_spline._log_pdf(x, normalize=False)
+            - self.logZ()
+            + np.log(PL_normfact(
+                minpl=self.minval, 
+                maxpl=self.maxval, 
+                alpha=self.component_pl.alpha
+            ))
+        )
+    
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self.component_spline._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(
+                self.component_pl._log_pdf(x_interp)
+                + self.component_spline._log_pdf(x_interp, normalize=False)
+                + np.log(PL_normfact(minpl=self.minval, maxpl=self.maxval, alpha=self.component_pl.alpha)) # to 'un-normalise' the PL pdf
+            ), 
+            x = x_interp,
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))
+
+
+class logBspline_fixedKnots(basic_1dimpdf):
+
+    def __init__(self, minval, maxval, n_basis, degree, knots, **coeffs):
+        super().__init__(minval, maxval)
+        
+        self.degree = degree
+        self.n_basis = n_basis
+
+        self.coeffs = np.asarray([0.0] + [coeffs[f'c{i}'] for i in range(1, self.n_basis-1)] + [0.0])
+        self.unclamped_t = np.array(knots)
+
+        self._setup_grid_and_knots()
+
+    def _setup_grid_and_knots(self):
+        """
+        Recompute knots and precompute B-spline basis grid.
+        Uses self.spacing ("log" or "uniform") to control spacing type.
+        """
+        t_start = np.repeat(self.unclamped_t[0], self.degree)
+        t_end = np.repeat(self.unclamped_t[-1], self.degree)
+        self.t = np.concatenate([t_start, self.unclamped_t, t_end])
+        # Building x grid for normalisation
+        self._x_grid = np.linspace(self.minval, self.maxval, 1000)
+        self._s_grid = sn.interpolate.BSpline(self.t, self.coeffs, self.degree)(self._x_grid)
+
+    def eval_spline(self, x):
+        """
+        Evaluate the Bspline at x using scipy interpolant
+        """
+        xp = get_module_array(x)
+        xn = get_module_array_scipy(x)
+        t, coeffs = xp.asarray(self.t), xp.asarray(self.coeffs)
+        interpolant = xn.interpolate.BSpline(t, coeffs, self.degree)
+        return interpolant(x)
+
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_max = np.max(self._s_grid)
+        
+        integrand = np.exp(self._s_grid - s_max)
+        Z = np.trapezoid(integrand, self._x_grid)
+
+        return np.log(Z + np.finfo(Z.dtype).tiny) + s_max
+
+    def _log_pdf(self, x, normalize=True):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        if normalize:
+            return self.eval_spline(x) - self.logZ()
+        else:
+            return self.eval_spline(x)
+    
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(self._log_pdf(x_interp, normalize=False)), 
+            x = x_interp, 
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))
+
+
+class PowerLaw_logBspline_fixedKnots(basic_1dimpdf):
+
+    def __init__(self, alpha, minval, maxval, n_basis, degree, knots, **coeffs):
+        super().__init__(minval, maxval)
+        self.component_pl = PowerLaw(minpl=minval, maxpl=maxval, alpha=alpha)
+        self.component_spline = logBspline_fixedKnots(minval=minval, maxval=maxval, n_basis=n_basis, degree=degree, knots=knots, **coeffs)
+    
+    def logZ(self):
+        """
+        Compute log-normalization factor.
+        """
+        s_grid = self.component_spline._s_grid
+
+        pl_grid = self.component_pl.alpha * np.log(self.component_spline._x_grid)
+
+        tot_grid = s_grid + pl_grid
+        tot_max = np.max(tot_grid)
+        
+        integrand = np.exp(pl_grid + s_grid - tot_max)
+        Z = np.trapezoid(integrand, self.component_spline._x_grid)
+
+        to_ret = np.log(Z + np.finfo(Z.dtype).tiny) + tot_max
+        return to_ret
+
+    def _log_pdf(self, x):
+        return (
+            self.component_pl._log_pdf(x)
+            + self.component_spline._log_pdf(x, normalize=False)
+            - self.logZ()
+            + np.log(PL_normfact(
+                minpl=self.minval, 
+                maxpl=self.maxval, 
+                alpha=self.component_pl.alpha
+            ))
+        )
+    
+    def _log_cdf(self, x):
+        """
+        Evaluate log of normalized probability density function at m.
+        """
+        xp = get_module_array(x)
+
+        x_interp = xp.asarray(self.component_spline._x_grid)
+        y_interp = sn.integrate.cumulative_trapezoid(
+            np.exp(
+                self.component_pl._log_pdf(x_interp)
+                + self.component_spline._log_pdf(x_interp, normalize=False)
+                + np.log(PL_normfact(minpl=self.minval, maxpl=self.maxval, alpha=self.component_pl.alpha))
+            ), 
+            x = x_interp,
+            initial = 0.
+        )
+        y_interp = y_interp / y_interp[-1]
+        y_interp = xp.asarray(y_interp)
+
+        return xp.log(xp.interp(x, x_interp, y_interp))

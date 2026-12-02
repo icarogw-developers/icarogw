@@ -1,6 +1,7 @@
 from .cupy_pal import cp2np, np2cp, get_module_array, get_module_array_scipy, iscupy, np, sn, is_there_cupy
 from .conversions import radec2indeces, indices2radec, M2m, m2M
-from .cosmology import galaxy_MF, log_powerlaw_absM_rate
+from .cosmology import galaxy_MF, log_powerlaw_absM_rate, astropycosmology
+from astropy.cosmology import Planck15
 
 import healpy as hp
 import h5py
@@ -14,10 +15,10 @@ import mpmath
 
 LOWERL=np.nan_to_num(-np.inf)
 
-
-def create_pixelated_catalogs(outfolder,nside,groups_dict,batch=100000,nest=False):
+#LVK reviewed
+def create_pixelated_catalogs(outfolder,nside,groups_dict,fields_to_take=None,batch=100000,nest=False):
     '''
-    Divide a galaxy catlalog file into pixelated files
+    Divide a galaxy catalog file into pixelated files
 
     Parameters
     ----------
@@ -28,29 +29,40 @@ def create_pixelated_catalogs(outfolder,nside,groups_dict,batch=100000,nest=Fals
     groups_dict: int
         A dictionary containing the h5py datasets to save. The dictionary should have at least
         'ra' [rad], 'dec' [rad], 'z' and 'sigmaz and some apparent magnitude
+    fields_to_take: list of strings
+        They are the list of variables you would like to save or append to the pixelated files.
+        If this keyword is None, then it means you are creating the  files for the first time
     batch: int
         How many galaxies to process
     nest: bool
         Nest flag for healpy
     '''
+    os.makedirs(outfolder, exist_ok=True)
+    
     list_of_keys = list(groups_dict.keys())
-    if not os.path.isdir(outfolder):
-        os.mkdir(outfolder)
-        for i in tqdm(range(hp.nside2npix(nside)),desc='Creating the file with pixels fields'):    
-            cat = h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(i)),'w-')
-            cat.create_group('catalog')
-            cat.attrs['nside']=nside
-            cat.attrs['nest']=nest
-            cat.attrs['dOmega_sterad']=hp.nside2pixarea(nside,degrees=False)
-            cat.attrs['dOmega_deg2']=hp.nside2pixarea(nside,degrees=True)
-            cat.attrs['Ntotal_galaxies_original']=0
-            for key in list_of_keys:
-                cat['catalog'].create_dataset(key, data=np.array([]), compression="gzip", chunks=True, maxshape=(None,))
-            cat.close()
+    if fields_to_take == None:
+        fields_to_take = list_of_keys
 
+    # Loops over the pixels and create fiels if they do not exist, otherwise open them in append mode
+    for i in tqdm(range(hp.nside2npix(nside)),desc='Creating the file with pixels fields'):    
+        cat = h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(i)),'a')
+        # Create catalog group if it does not exist
+        catobj = cat.require_group('catalog')
+        cat.attrs['nside']=nside
+        cat.attrs['nest']=nest
+        cat.attrs['dOmega_sterad']=hp.nside2pixarea(nside,degrees=False)
+        cat.attrs['dOmega_deg2']=hp.nside2pixarea(nside,degrees=True)
+        cat.attrs['Ntotal_galaxies_original']=0
+        for key in list_of_keys:
+            # Creates the field if it does not exist
+            if key not in list(catobj.keys()): 
+                catobj.create_dataset(key, data=np.array([]), compression="gzip", chunks=True, maxshape=(None,))
+        cat.close()
+
+    # Creates the checkpoint file if it does not exist
+    if not os.path.isfile(os.path.join(outfolder,'checkpoint_creation.txt')):
         istart = 0
-        np.savetxt(os.path.join(outfolder,'checkpoint_creation.txt'),np.array([istart]),fmt='%d')    
-        
+        np.savetxt(os.path.join(outfolder,'checkpoint_creation.txt'),np.array([istart]),fmt='%d')           
     else:
         istart = np.genfromtxt(os.path.join(outfolder,'checkpoint_creation.txt')).astype(int)
     
@@ -64,8 +76,15 @@ def create_pixelated_catalogs(outfolder,nside,groups_dict,batch=100000,nest=Fals
             with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pixel)),'r+') as pp:
                 pix = pp['catalog']
                 galaxies_id = np.where(indices==ipix)[0] # They are all the galaxies staying in this pixel
-                pp.attrs['Ntotal_galaxies_original']+=len(galaxies_id)
-                for key in list_of_keys:
+
+                # If the fields to take is equal to the list of keys of the galaxy catalog
+                # It means you are writing the file for the first time, so you cound galaxies
+                # Note that Ntotal_galaxies_original contains all the galaxies even with ones with NaNs
+                if fields_to_take == list_of_keys:
+                    pp.attrs['Ntotal_galaxies_original']+=len(galaxies_id)
+                    
+                # The loop is only on the fields to take as you might want to add fields when the file is created
+                for key in fields_to_take:
                     pix[key].resize((pix[key].shape[0] + len(galaxies_id)), axis = 0)
                     pix[key][-len(galaxies_id):] = groups_dict[key][istart:istart+batch][galaxies_id]
         istart+=batch
@@ -73,6 +92,11 @@ def create_pixelated_catalogs(outfolder,nside,groups_dict,batch=100000,nest=Fals
         np.savetxt(os.path.join(outfolder,'checkpoint_creation.txt'),np.array([istart]),fmt='%d')
     pbar.close()
 
+    # Reset the checkpoint creation as we might want to add more fields later
+    istart = 0
+    np.savetxt(os.path.join(outfolder,'checkpoint_creation.txt'),np.array([istart]),fmt='%d')    
+
+#LVK reviewed
 def clear_empty_pixelated_files(outfolder,nside):
     '''
     This function deletes the files with empty pixels and also saves a 
@@ -97,6 +121,7 @@ def clear_empty_pixelated_files(outfolder,nside):
                 os.remove(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pix)))
     np.savetxt(os.path.join(outfolder,'filled_pixels.txt'),np.array(filled_pixels),fmt='%d')
 
+#LVK reviewed
 def remove_nans_pixelated_files(outfolder,pixel,fields_to_take,grouping):
     '''
     The function creates a group in the pixelated files and record what galaxies have 
@@ -124,10 +149,11 @@ def remove_nans_pixelated_files(outfolder,pixel,fields_to_take,grouping):
             gg.create_dataset('not_NaN_indices',data=tokeep)
             gg.attrs['NaNs_removed'] = True
         
+#LVK reviewed
 def calculate_mthr_pixelated_files(outfolder,
                                    pixel,
                                    apparent_magnitude_flag,grouping,nside_mthr,
-                                   mthr_percentile=50):
+                                   mthr_percentile=50, msat=-np.inf,mthr_fixed=+np.inf):
     '''
     The function calculates the apparent magnitude threshold for each pixelated file
 
@@ -146,6 +172,8 @@ def calculate_mthr_pixelated_files(outfolder,
     mthr_percentile: float
         Percentage used to define the apperent magnitude threhosld
     '''
+    if msat is None:
+        msat=-np.inf
     
     filled_pixels = np.genfromtxt(os.path.join(outfolder,'filled_pixels.txt')).astype(int)
     with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pixel)),'r+') as cat:
@@ -179,24 +207,28 @@ def calculate_mthr_pixelated_files(outfolder,
                                os.path.join(outfolder,'pixel_{:d}_{:d}.hdf5'.format(pix,pixel)))
                 with h5py.File(os.path.join(outfolder,'pixel_{:d}_{:d}.hdf5'.format(pix,pixel)),'r+') as othercat:
                     m_selected = np.append(
-                        m_selected,othercat['catalog'][apparent_magnitude_flag][othercat[grouping]['not_NaN_indices'][:]])
+                        m_selected ,othercat['catalog'][apparent_magnitude_flag][othercat[grouping]['not_NaN_indices'][:]])
                 os.remove(os.path.join(outfolder,'pixel_{:d}_{:d}.hdf5'.format(pix,pixel)))
                 
-            # If there is no valid galaxy with which to compute the redshift, skip
-            if len(m_selected)!=0:
-                mthr = np.percentile(m_selected,mthr_percentile)
+                # If there is no valid galaxy with which to compute the threshold
+            if len(m_selected) != 0:
+                mthr=min(mthr_fixed, np.percentile(m_selected, mthr_percentile))
             else:
-                print('Pixel {:d} is empty'.format(pixel))
+                print(f'Pixel {pixel:d} is empty')
                 mthr = -np.inf
                 
             subcat.attrs['mthr_percentile'] = mthr_percentile
             subcat.attrs['nside_mthr'] = nside_mthr
+            subcat.attrs['mthr_fixed'] = mthr_fixed
             subcat.attrs['mthr'] = mthr
             # Note that this already include the nans, i.e. np.nan<-np.inf is false
             subcat.create_dataset('brigther_than_mthr',data=cat['catalog'][apparent_magnitude_flag][:]<=mthr)
+            subcat.create_dataset('fainter_than_msat',data=cat['catalog'][apparent_magnitude_flag][:]>=msat)
             subcat.attrs['mthr_calculated'] = True
+            subcat.attrs['msat'] = msat
 
 
+#LVK reviewed
 def get_redshift_grid_for_files(outfolder,pixel,grouping,cosmo_ref,
                                Nintegration=10,Numsigma=3,zcut=None):
     '''
@@ -225,7 +257,8 @@ def get_redshift_grid_for_files(outfolder,pixel,grouping,cosmo_ref,
         zcut = cosmo_ref.zmax
 
     if isinstance(Nintegration, np.ndarray):
-        if zcut != np.max(Nintegration):
+        # zcut might no deviate from the maximum of the redshift grid by 1e-4
+        if np.abs(zcut-np.max(Nintegration))>=1e-4:
             raise ValueError('The maximum of the grid should be equal to the zcut')
         with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pixel)),'r+') as cat:
             subcat = cat[grouping]
@@ -240,8 +273,10 @@ def get_redshift_grid_for_files(outfolder,pixel,grouping,cosmo_ref,
                 zmin[zmin<np.min(Nintegration)] = np.min(Nintegration)
                 zmax[zmax>zcut] = zcut
                 # Select all the galaxies for which zmax>zmin and zmax< maximum cosmology redshift
-                # zmax<zmin when the galaxy is much beyond zcut.
-                valid_galaxies = (zmax>zmin) & (zmax<cosmo_ref.zmax) & subcat['brigther_than_mthr'][:]
+                # zmax<zmin when the galaxy is much beyond zcut or the galaxy is at redshift<-1
+                # The condition (zmax<cosmo_ref.zmax) is always satisfied if zcut<cosmo_ref.zmax
+                # The and condition is also with not_NaN_indices as galaxies should have all the entries to be used for interpolant
+                valid_galaxies = (zmax>zmin) & (zmax<cosmo_ref.zmax) & subcat['brigther_than_mthr'][:] & subcat['fainter_than_msat'][:]& subcat['not_NaN_indices'][:]
                 # We put this here as we might be in a situation where a job crashed
                 if 'valid_galaxies_interpolant' not in list(subcat.keys()):
                     subcat.create_dataset('valid_galaxies_interpolant',data=valid_galaxies)
@@ -272,7 +307,9 @@ def get_redshift_grid_for_files(outfolder,pixel,grouping,cosmo_ref,
                 resolutions = (zmax-zmin)/Nintegration 
                 # Select all the galaxies for which zmax>zmin and zmax< maximum cosmology redshift
                 # zmax<zmin when the galaxy is much beyond zcut.
-                valid_galaxies = (zmax>zmin) & (zmax<cosmo_ref.zmax) & subcat['brigther_than_mthr'][:]
+                # The condition (zmax<cosmo_ref.zmax) is always satisfied if zcut<cosmo_ref.zmax
+                # The and condition is also with not_NaN_indices as galaxies should have all the entries to be used for interpolant
+                valid_galaxies = (zmax>zmin) & (zmax<cosmo_ref.zmax) & subcat['brigther_than_mthr'][:] & subcat['fainter_than_msat'][:]& subcat['not_NaN_indices'][:]
                 # We put this here as we might be in a situation where a job crashed
                 if 'valid_galaxies_interpolant' not in list(subcat.keys()):
                     subcat.create_dataset('valid_galaxies_interpolant',data=valid_galaxies)
@@ -308,6 +345,7 @@ def get_redshift_grid_for_files(outfolder,pixel,grouping,cosmo_ref,
                 subcat.attrs['z_grid_calculated'] = True
 
 
+#LVK reviewed
 def initialize_icarogw_catalog(outfolder,outfile,grouping):
     '''
     Iintialize the grouping of the icarogw catalog
@@ -333,7 +371,10 @@ def initialize_icarogw_catalog(outfolder,outfile,grouping):
             icat.attrs['nest']=tmpcat.attrs['nest']
             icat.attrs['dOmega_sterad']=tmpcat.attrs['dOmega_sterad']
             icat.attrs['dOmega_deg2']=tmpcat.attrs['dOmega_deg2']
-            icat.require_group(grouping)
+            subicat = icat.require_group(grouping)
+            subicat.attrs['zcut'] = tmpcat[grouping].attrs['zcut']
+            subicat.attrs['zcut'] = tmpcat[grouping].attrs['Nintegration']
+            
 
     if Nintegration=='fixed-array':       
         with h5py.File(outfile,'a') as icat:
@@ -341,12 +382,26 @@ def initialize_icarogw_catalog(outfolder,outfile,grouping):
             mth_map = []
             for pix in tqdm(filled_pixels,desc='Finding a common redshift grid among pixels'):
                 with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pix)),'r') as subcat:
+                    
+                    # If there is at least a galaxy in the pixel valid for the interpolant
+                    # this variable is true
+                    valid_gal = np.any(subcat[grouping]['valid_galaxies_interpolant'][:])
+
+                    # If no galaxy is valid for the interpolant, goes to the next pixel
+                    if valid_gal:
+                        pass
+                    else:
+                        continue
+                    
                     z_grid = subcat[grouping]['z_grid'][:] # In this case, z_grid is all the same
+                    # Extra check to see if the pixel is empty
                     if np.isfinite(subcat[grouping].attrs['mthr']):
                         actual_filled_pixels.append(pix)
                         mth_map.append(subcat[grouping].attrs['mthr']) 
+    
+    # TO-DO: Optimize this method as for deep galaxy catalogs it is too demanding
     else:
-        # Initialize an array with grid points equally distribuited. Now we are
+        # Initialize an array with grid points equally distributed. Now we are
         # going to populate it
         z_grid=np.linspace(1e-6,zcut,Nintegration)
         #Array with the resolution required between point i and i+1
@@ -385,7 +440,8 @@ def initialize_icarogw_catalog(outfolder,outfile,grouping):
     mth_map = np.array(mth_map)
     
     with h5py.File(outfile,'a') as icat:
-        icat[grouping].create_dataset('z_grid',data=z_grid)    
+        if 'z_grid' not in icat[grouping]:
+            icat[grouping].create_dataset('z_grid', data=z_grid)   
         
         moc_mthr_map = HealpixMap.moc_from_pixels(icat.attrs['nside'], actual_filled_pixels, 
                                nest = icat.attrs['nest'],density=False)
@@ -401,24 +457,28 @@ def initialize_icarogw_catalog(outfolder,outfile,grouping):
             moc_mthr_map[pix] = mth_map[i]
             mapping_filled_pixels[i]=pix
     
-            
+        if 'mthr_filled_pixels_healpy' not in icat[grouping]:    
         # Saves the actually filled helpy pixels
-        icat[grouping].create_dataset('mthr_filled_pixels_healpy',data=actual_filled_pixels)
-    
+            icat[grouping].create_dataset('mthr_filled_pixels_healpy',data=actual_filled_pixels)
+
+        if 'mthr_filled_pixels_healpy_to_moc_labels' not in icat[grouping]:
         # Saves an array that indicates the filled healpy pixels to which pixel label they correspond on the non uniform map
-        icat[grouping].create_dataset('mthr_filled_pixels_healpy_to_moc_labels',data=mapping_filled_pixels)
-    
+            icat[grouping].create_dataset('mthr_filled_pixels_healpy_to_moc_labels',data=mapping_filled_pixels)
+
+        if 'mthr_moc_map' not in icat[grouping]: 
         # Saves the mthr map
-        icat[grouping].create_dataset('mthr_moc_map',data=moc_mthr_map.data)
-    
+            icat[grouping].create_dataset('mthr_moc_map',data=moc_mthr_map.data)
+            
+        if 'uniq_moc_map' not in icat[grouping]: 
         # Array with uniq identifier
-        icat[grouping].create_dataset('uniq_moc_map',data = moc_mthr_map.uniq)
+            icat[grouping].create_dataset('uniq_moc_map',data = moc_mthr_map.uniq)
 
     np.savetxt(os.path.join(outfolder,'{:s}_common_zgrid.txt'.format(grouping)),z_grid)    
         
 
+#LVK reviewed
 def calculate_interpolant_files(outfolder,z_grid,pixel,grouping,subgrouping,
-                                band,cosmo_ref,epsilon,ptype='gaussian'):
+                                band,cosmo_ref,epsilon,ptype='gaussian',LLstarcut=None):
         '''
         This function calculates an optimized redshift grid to calculate
         the interpolant for each pixelated file
@@ -446,7 +506,7 @@ def calculate_interpolant_files(outfolder,z_grid,pixel,grouping,subgrouping,
         '''
        
         calc_kcorr=kcorr(band)
-        sch_fun=galaxy_MF(band=band)
+        sch_fun=galaxy_MF(band=band,LLstarcut=LLstarcut)
         sch_fun.build_MF(cosmo_ref)
         sch_fun.build_effective_number_density_interpolant(epsilon)
 
@@ -455,6 +515,8 @@ def calculate_interpolant_files(outfolder,z_grid,pixel,grouping,subgrouping,
         with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(pixel)),'r+') as cat:
             subcat=cat[grouping].require_group(subgrouping)
             subcat.attrs['band'] = band
+            if LLstarcut is not None:
+                subcat.attrs['LLstarcut'] = LLstarcut
 
             if 'interpolant_calculated' not in list(subcat.attrs.keys()):
                 subcat.attrs['interpolant_calculated'] = False
@@ -466,15 +528,43 @@ def calculate_interpolant_files(outfolder,z_grid,pixel,grouping,subgrouping,
                 Ngalaxies = len(cat['catalog']['z'][:])
                 toloop = np.where(cat[grouping]['valid_galaxies_interpolant'][:])[0]
                 for j in toloop:
-                    Mv=m2M(cat['catalog'][cat[grouping].attrs['apparent_magnitude_flag']][j],cosmo_ref.z2dl(z_grid),calc_kcorr(z_grid))  
+                    # A patch to use K-corrections from upGLADE
+                    if band=='g-upglade':
+                        kcorr_arr = calc_kcorr(z_grid, k0 = cat['catalog']['K_g'][j] , dkbydz = cat['catalog']['dKbydz_g'][j] ,z0 = cat['catalog']['z'][j])
+                    elif band=='r-upglade':
+                        kcorr_arr = calc_kcorr(z_grid, k0 = cat['catalog']['K_r'][j] , dkbydz = cat['catalog']['dKbydz_r'][j] ,z0 = cat['catalog']['z'][j])
+                    elif band=='W1-upglade':
+                        kcorr_arr = calc_kcorr(z_grid, k0 = cat['catalog']['K_W1'][j] , dkbydz = cat['catalog']['dKbydz_W1'][j] ,z0 = cat['catalog']['z'][j])
+                    elif band=='r-DES' or band== 'r-DELVE':
+                        kcorr_arr=calc_kcorr(z_grid, gr_color=cat['catalog']['gr_color'][j])
+                    else:
+                        kcorr_arr = calc_kcorr(z_grid)
+                        
+                    Mv=m2M(cat['catalog'][cat[grouping].attrs['apparent_magnitude_flag']][j],cosmo_ref.z2dl(z_grid),kcorr_arr)                      
                     interpo+=absM_rate.evaluate(sch_fun,Mv)*EM_likelihood_prior_differential_volume(z_grid,
                                                                 cat['catalog']['z'][j],
                                                                 cat['catalog']['sigmaz'][j],cosmo_ref,Numsigma=cat[grouping].attrs['Numsigma'],ptype=ptype)/cat.attrs['dOmega_sterad'] 
+
+                    # An additional check to see if something is going wrong.
+                    if np.isnan(interpo).all():
+                        print(j)
+                        print('dk',cat['catalog']['dKbydz_g'][j])
+                        print('k',cat['catalog']['K_g'][j])
+                        print('Mv', Mv)
+                        print('m', cat['catalog'][cat[grouping].attrs['apparent_magnitude_flag']][j])
+                        print('z', cat['catalog']['z'][j])
+                        print('sigmaz', cat['catalog']['sigmaz'][j])
+
+                        raise ValueError('All NANS')
+
+                
                     # We can divide by the old grid dOmega_sterad as full pixels are all of same size
         
                 subcat.create_dataset('vals_interpolant',data=interpo)
                 subcat.attrs['interpolant_calculated'] = True
 
+
+#LVK reviewed
 class  icarogw_catalog(object):
     '''
     This is the class used to handle the icarogw catalog
@@ -487,65 +577,169 @@ class  icarogw_catalog(object):
         What group to use for the analysis, i.e. the EM band used
     subgrouping: str
         What case to use for the galaxy weights
+    zsat: float or None
+        Minimum redshift of the observed catalog due to the saturation problem.
+        If None, the catalog is assumed to start at the minimum redshift
+        of the interpolation grid.
+    msat: saturation threshold
     '''
     
-    def __init__(self,outfile,grouping,subgrouping):
+    def __init__(self,outfile,grouping,subgrouping, zsat=None, msat=None):
         self.outfile = outfile
         self.grouping = grouping
         self.subgrouping = subgrouping
+        self.zsat = zsat
+        self.msat= msat
         
-    def build_from_pixelated_files(self,outfolder):
-        '''
-        Build the catalog file from the pixelated files
-
+    def build_from_pixelated_files(self, outfolder):
+        """
+        Build the catalog file from the pixelated files.
+    
         Parameters
         ----------
         outfolder: str
             Path where the pixelated files can be found
-        '''
-
-        with h5py.File(self.outfile,'r') as icat:
-            self.moc_mthr_map = HealpixMap(data=icat[self.grouping]['mthr_moc_map'][:],uniq=icat[self.grouping]['uniq_moc_map'][:])
+        """
+    
+        # --- Load main catalog info ---
+        with h5py.File(self.outfile, 'r') as icat:
+            self.moc_mthr_map = HealpixMap(
+                data=icat[self.grouping]['mthr_moc_map'][:],
+                uniq=icat[self.grouping]['uniq_moc_map'][:]
+            )
             self.z_grid = icat[self.grouping]['z_grid'][:]
-            # Saves the actually filled helpy pixels
             filled_pixels = icat[self.grouping]['mthr_filled_pixels_healpy'][:]
             # Saves an array that indicates the filled healpy pixels to which pixel label they correspond
             moc_pixels = icat[self.grouping]['mthr_filled_pixels_healpy_to_moc_labels'][:]
-
+            
         # That indentifies the index of the pixels on the mthr map in sorted order
         self.sky_grid = np.arange(0,len(self.moc_mthr_map.data),1).astype(int)
         dNgal_dzdOm_vals = []
-        for pix in tqdm(self.sky_grid,desc='Bulding sky grid'):
+        bg_vals = []
+        loaded_sch = False
+        
+        for pix in tqdm(self.sky_grid,desc='Initializing Schecter'):
             idx = np.where(moc_pixels == pix)[0]
             if len(idx) == 0:
-                dNgal_dzdOm_vals.append(np.zeros_like(self.z_grid))
+                continue
             else:
-                with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(filled_pixels[idx[0]]))) as pcat:
-                    dNgal_dzdOm_vals.append(pcat[self.grouping][self.subgrouping]['vals_interpolant'][:])
+                pixel_file = os.path.join(outfolder, f'pixel_{filled_pixels[idx[0]]}.hdf5')
+                with h5py.File(pixel_file) as pcat:
                     band = pcat[self.grouping][self.subgrouping].attrs['band']
                     epsilon = pcat[self.grouping][self.subgrouping].attrs['epsilon']
-        
-        self.band = band
-        self.epsilon = epsilon
-        self.calc_kcorr=kcorr(band)
-        self.sch_fun=galaxy_MF(band=band)
-        self.sch_fun.build_effective_number_density_interpolant(epsilon)
+                self.band = band
+                self.epsilon = epsilon
+                self.calc_kcorr=kcorr(band)
+                self.sch_fun=galaxy_MF(band=band)
+                self.sch_fun.build_effective_number_density_interpolant(epsilon)
+                # Initialize a cosmology with zmax at double the distance
+                cosmology_proxy = astropycosmology(zmax=self.z_grid[-1]*2)
+                cosmology_proxy.build_cosmology(Planck15)
+                self.sch_fun.build_MF(cosmology_proxy)
+                dl_proxy=cosmology_proxy.z2dl(self.z_grid)
+                loaded_sch = True
+            if loaded_sch:
+                break
+
+        for pix in tqdm(self.sky_grid,desc='Bulding sky grid'):
+            idx = np.where(moc_pixels == pix)[0]
+    
+            if len(idx) == 0:
+                # Empty pixel: fill with zeros and background
+                dNgal_dzdOm_vals.append(np.zeros_like(self.z_grid))
+                bg_vals.append(
+                    self.sch_fun.background_effective_galaxy_density(
+                        -np.inf*np.ones_like(self.z_grid),
+                        self.z_grid,
+                        Msat=None
+                    ) * cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+                )
+            else:
+                # Populated pixel: load interpolant
+                pixel_file = os.path.join(outfolder, f'pixel_{filled_pixels[idx[0]]}.hdf5')
+                with h5py.File(pixel_file) as pcat:
+
+                    if not loaded_sch:                
+                        band = pcat[self.grouping][self.subgrouping].attrs['band']
+                        epsilon = pcat[self.grouping][self.subgrouping].attrs['epsilon']
+                        self.band = band
+                        self.epsilon = epsilon
+                        self.calc_kcorr=kcorr(band)
+                        self.sch_fun=galaxy_MF(band=band)
+                        self.sch_fun.build_effective_number_density_interpolant(epsilon)
+                        # Initialize a cosmology with zmax at double the distance
+                        cosmology_proxy = astropycosmology(zmax=self.z_grid[-1]*2)
+                        cosmology_proxy.build_cosmology(Planck15)
+                        self.sch_fun.build_MF(cosmology_proxy)
+                        dl_proxy=cosmology_proxy.z2dl(self.z_grid)
+                        loaded_sch = True
+
+                    
+                    dNgal_dzdOm_vals.append(
+                        pcat[self.grouping][self.subgrouping]['vals_interpolant'][:]
+                    )
+    
+                    Mthr_array = self.calc_Mthr(
+                        self.z_grid,
+                        pix*np.ones_like(self.z_grid, dtype=int),
+                        cosmology_proxy,
+                        dl=dl_proxy
+                    )
+                    if self.msat is None:
+                        bg_vals.append(
+                            self.sch_fun.background_effective_galaxy_density(
+                                Mthr_array,
+                                self.z_grid
+                            ) * cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+                        )
+                    else:
+                        Msat_array = m2M(np.array([self.msat]), cosmology_proxy.z2dl(self.z_grid), 0) 
+                        bg_vals.append(
+                        self.sch_fun.background_effective_galaxy_density(
+                            Mthr_array,
+                            self.z_grid,
+                            Msat_array
+                        ) * cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+                    )
+    
+        # --- Save results as arrays ---
         self.dNgal_dzdOm_vals = np.column_stack(dNgal_dzdOm_vals)
+        self.bg_vals = np.column_stack(bg_vals)
 
     def make_me_empty(self):
         self.moc_mthr_map._data = -np.inf*np.ones_like(self.moc_mthr_map._data)
         self.dNgal_dzdOm_vals = np.zeros_like(self.dNgal_dzdOm_vals)
+        self.dNgal_dzdOm_vals_av = np.zeros_like(self.dNgal_dzdOm_vals_av)
+        cosmology_proxy = astropycosmology(zmax=self.z_grid[-1]*2)
+        cosmology_proxy.build_cosmology(Planck15)
+        self.sch_fun.build_MF(cosmology_proxy)
+        self.bg_vals_av = self.sch_fun.background_effective_galaxy_density(-np.inf*np.ones_like(self.z_grid),self.z_grid, Msat=None) *cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+        
 
     def save_to_hdf5_file(self):
-        '''
-        Saves the interpolants and everything neeeded in a single hdf5 file
-        '''
-
-        with h5py.File(self.outfile,'a') as icat:
+        """
+        Saves the interpolants and everything needed in a single HDF5 file.
+        Overwrites existing datasets if they exist.
+        """
+    
+        with h5py.File(self.outfile, 'a') as icat:
+            # Ensure subgroup exists
             subgroup = icat[self.grouping].require_group(self.subgrouping)
+    
+            # Update attributes
             subgroup.attrs['epsilon'] = self.epsilon
             subgroup.attrs['band'] = self.band
-            subgroup.create_dataset('vals_interpolant',data=self.dNgal_dzdOm_vals)
+    
+            # Delete datasets if they exist
+            for dset_name in ['vals_interpolant', 'bg_vals_interpolant']:
+                if dset_name in subgroup:
+                    del subgroup[dset_name]
+    
+            # Create new datasets
+            subgroup.create_dataset('vals_interpolant', data=self.dNgal_dzdOm_vals)
+            subgroup.create_dataset('bg_vals_interpolant', data=self.bg_vals)
+
+
 
     def load_from_hdf5_file(self):
         '''
@@ -556,15 +750,27 @@ class  icarogw_catalog(object):
             self.moc_mthr_map = HealpixMap(data=icat[self.grouping]['mthr_moc_map'][:],uniq=icat[self.grouping]['uniq_moc_map'][:])
             self.z_grid = icat[self.grouping]['z_grid'][:]
             self.band = icat[self.grouping][self.subgrouping].attrs['band']
+            try:
+                self.LLstarcut = icat[self.grouping][self.subgrouping].attrs['LLstarcut']
+            except:
+                self.LLstarcut = None
             self.epsilon = icat[self.grouping][self.subgrouping].attrs['epsilon']
             self.dNgal_dzdOm_vals = icat[self.grouping][self.subgrouping]['vals_interpolant'][:]
+            self.bg_vals = icat[self.grouping][self.subgrouping]['bg_vals_interpolant'][:]
          
         self.calc_kcorr=kcorr(self.band)
-        self.sch_fun=galaxy_MF(band=self.band)
+        self.sch_fun=galaxy_MF(band=self.band,LLstarcut = self.LLstarcut)
         self.sch_fun.build_effective_number_density_interpolant(self.epsilon)           
         # Sorted uniq grid
         self.sky_grid = np.arange(0,len(self.moc_mthr_map.data),1).astype(int)
-        
+
+        # Sky averaged in-catalog part
+        sr_areas = self.moc_mthr_map.pixarea(self.sky_grid).value
+        self.dNgal_dzdOm_vals_av = np.sum(self.dNgal_dzdOm_vals * sr_areas, axis=1) / np.sum(sr_areas)
+        self.bg_vals_av = np.sum(self.bg_vals * sr_areas, axis=1) / np.sum(sr_areas)
+        # Deleting as this is not necessary
+        del self.bg_vals
+
     def get_NUNIQ_pixel(self,ra,dec):
         '''
         Gets the MOC map pixels from RA and dec
@@ -586,7 +792,7 @@ class  icarogw_catalog(object):
         
         Parameters
         ----------
-        z: xp.array
+        z: xp.array 
             Redshift
         radec_indices: xp.array
             Healpy indices
@@ -607,9 +813,12 @@ class  icarogw_catalog(object):
             dl=cosmology.z2dl(z)
         
         mthr_arrays=self.moc_mthr_map[radec_indices]
-        return m2M(mthr_arrays,dl,self.calc_kcorr(z))
+        xp = get_module_array(mthr_arrays)
+        # Once the K-corrections are taken into account in the construction of the 
+        # LOS prior we do not need to account them anymore
+        return m2M(mthr_arrays,dl, xp.zeros_like(dl))
 
-    def effective_galaxy_number_interpolant(self,z,skypos,cosmology,dl=None):
+    def effective_galaxy_number_interpolant(self,z,skypos,cosmology,average=False):
         '''
         Returns an evaluation of dNgal/dzdOmega, it requires `calc_dN_by_dzdOmega_interpolant` to be called first.
         It needs the schecter function to be updated
@@ -619,39 +828,69 @@ class  icarogw_catalog(object):
         z: xp.array
             Redshift array
         skypos: xp.array
-            Array containing the healpix indeces where to evaluate the interpolant
+            Array containing the healpix indices where to evaluate the interpolant
         cosmology: class
-            cosmology class to use for the computations
-        dl: xp.array
-            Luminosity distance in Mpc
+            cosmology class to use for the computations, cosmology must be background cosmology, not MOD GRAVITY
         average: bool
             Use the sky averaged differential of effective number of galaxies in each pixel
         '''
-        
+        zsat = self.zsat
+        msat= self.msat
         xp=get_module_array(z)
         sx=get_module_array_scipy(z)
        
         originshape=z.shape
         z=z.flatten()
         skypos=skypos.flatten()
-        
-        if dl is None:
-            dl=cosmology.z2dl(z)
+        # This is the EM dl, it corresponds to GW if not mod gravity
+        dl=cosmology.z2dl(z)
         dl=dl.flatten()
         
         z_grid = self.z_grid
+        if zsat is None:
+            zsat_eff = z_grid[0]
+        else:
+            zsat_eff = max(zsat, z_grid[0])
+            
         dNgal_dzdOm_vals = self.dNgal_dzdOm_vals
         pixel_grid = self.sky_grid
     
         Mthr_array=self.calc_Mthr(z,skypos,cosmology,dl=dl)
-        # Baiscally tells that if you are above the maximum interpolation range, you detect nothing
-        Mthr_array[z>z_grid[-1]]=-xp.inf
         
+        # Basically tells that if you are above the maximum interpolation range or below, you detect nothing
+        # By definition
+        idx_out = (z>z_grid[-1]) | (z < zsat_eff)
+        Mthr_array[idx_out]=-xp.inf
 
-        gcpart=sx.interpolate.interpn((z_grid,pixel_grid),dNgal_dzdOm_vals,xp.column_stack([z,skypos]),bounds_error=False,
-                            fill_value=0.,method='linear') # If a posterior samples fall outside, then you return 0
         
-        bgpart=self.sch_fun.background_effective_galaxy_density(Mthr_array,z)*cosmology.dVc_by_dzdOmega_at_z(z)
+        mask_no_cat = z < zsat_eff
+        
+        if average:
+            # The zero is there to indicate that if you fall outside
+            # the interpolant is 0, as in the sky-dependent part
+            gcpart=xp.interp(z,z_grid,self.dNgal_dzdOm_vals_av,left=0.,right=0.)
+            # No observed catalog below zsat_eff
+            gcpart[mask_no_cat] = 0.0
+            
+            # If you are outside the redshift interpolation range, the values are replaced later
+            bgpart=xp.interp(z,z_grid,self.bg_vals_av,left=self.bg_vals_av[0],right=self.bg_vals_av[-1])
+
+            # the values outside the interpolation range have a background given by the out-of-catalog
+            if xp.any(idx_out):
+                bgpart[idx_out] = self.sch_fun.background_effective_galaxy_density(Mthr_array[idx_out],z[idx_out])*cosmology.dVc_by_dzdOmega_at_z(z[idx_out])        
+       
+        else:
+            gcpart=sx.interpolate.interpn((z_grid,pixel_grid),dNgal_dzdOm_vals,xp.column_stack([z,skypos]),bounds_error=False,
+                                fill_value=0.,method='linear') # If a posterior sample falls outside, then you return 0
+            # No observed catalog below zsat_eff
+            gcpart[mask_no_cat] = 0.0
+            
+            # The values outside the interpolation range have an out-of-catalog given by the full completeness correction
+            if msat is None:
+                bgpart=self.sch_fun.background_effective_galaxy_density(Mthr_array,z)*cosmology.dVc_by_dzdOmega_at_z(z)
+            else:
+                Msat_array = m2M(xp.array([msat]), cosmology.z2dl(z), 0)
+                bgpart=xp.where(idx_out, self.sch_fun.background_effective_galaxy_density(Mthr_array,z)*cosmology.dVc_by_dzdOmega_at_z(z), self.sch_fun.background_effective_galaxy_density(Mthr_array,z, Msat_array)*cosmology.dVc_by_dzdOmega_at_z(z))
         
         return gcpart.reshape(originshape),bgpart.reshape(originshape)
         
@@ -682,13 +921,22 @@ class  icarogw_catalog(object):
         ax: object
             Handle to the axis object
         '''
+        msat=self.msat
         gcp,bgp,inco=np.zeros([len(z),len(radec_indices_list)]),np.zeros([len(z),len(radec_indices_list)]),np.zeros([len(z),len(radec_indices_list)])
         
         for i,skypos in enumerate(radec_indices_list):
             gcp[:,i],bgp[:,i]=self.effective_galaxy_number_interpolant(z,skypos*np.ones_like(z).astype(int),cosmology)
             Mthr_array=self.calc_Mthr(z,np.ones_like(z,dtype=int)*skypos,cosmology)
             Mthr_array[z>self.z_grid[-1]]=-np.inf
-            inco[:,i]=self.sch_fun.background_effective_galaxy_density(Mthr_array,z)/self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf,z)
+            if msat is None: 
+                inco[:,i]=self.sch_fun.background_effective_galaxy_density(Mthr_array,z)/self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf,z)
+            else:
+                Msat_array = m2M(np.array([msat]), cosmology.z2dl(z),0)
+                inco[:,i]=self.sch_fun.background_effective_galaxy_density(Mthr_array,z, Msat_array)/self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf,z, Msat=None)
+                
+            zsat_eff = self.zsat
+            if zsat_eff is not None:
+                inco[z < zsat_eff, i] = 1.0   # 1 - inco = 0
             
         fig,ax=plt.subplots(2,1,sharex=True)
         
@@ -698,8 +946,8 @@ class  icarogw_catalog(object):
         ax[0].plot(z,np.median(gcp,axis=1),label='Catalog part',color='limegreen',lw=2)
         
         ax[0].plot(z,np.median(bgp,axis=1),label='Background part',color='slateblue',lw=2)
-        
-        ax[0].fill_between(z,np.percentile(bgp+gcp,5,axis=1),np.percentile(bgp+gcp,95,axis=1),color='tomato',alpha=0.2)
+        ax[0].fill_between(z,np.percentile(bgp+gcp,5,axis=1),np.percentile(bgp+gcp,95,axis=1),
+                           color='tomato',alpha=0.2)
         ax[0].plot(z,np.median(bgp+gcp,axis=1),label='Sum',color='tomato',lw=2)        
         
         ax[0].plot(z,theo,label='Theoretical',color='k',lw=2,ls='--')
@@ -712,12 +960,623 @@ class  icarogw_catalog(object):
         ax[1].fill_between(z,np.percentile(1-inco,5,axis=1),np.percentile(1-inco,95,axis=1),color='dodgerblue',alpha=0.5)
         ax[1].plot(z,np.median(1-inco,axis=1),label='Completeness',color='dodgerblue',lw=1)
         ax[1].legend()
-        
+        bkg_num = self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf, z, Msat=None)
+        gal_num = self.sch_fun.background_effective_galaxy_density(Mthr_array, z, Msat_array if msat is not None else None)
         return gcp,bgp,inco,fig,ax
+
+class  icarogw_catalog_correction_gwcosmo(object):
+    '''
+    This is the class used to handle the icarogw catalog
+
+    Parameters
+    ----------
+    outfile: str
+        The original icarogw file
+    grouping: str
+        What group to use for the analysis, i.e. the EM band used
+    subgrouping: str
+        What case to use for the galaxy weights
+    zsat: float or None
+        Minimum redshift of the observed catalog due to the saturation problem.
+        If None, the catalog is assumed to start at the minimum redshift
+        of the interpolation grid.
+    '''
+    
+    def __init__(self,outfile,grouping,subgrouping, zsat=None, msat=None):
+        self.outfile = outfile
+        self.grouping = grouping
+        self.subgrouping = subgrouping
+        self.zsat = zsat
+        self.msat= msat
         
+    def build_from_pixelated_files(self, outfolder):
+        """
+        Build the catalog file from the pixelated files.
+    
+        Parameters
+        ----------
+        outfolder: str
+            Path where the pixelated files can be found
+        """
+    
+        # --- Load main catalog info ---
+        with h5py.File(self.outfile, 'r') as icat:
+            self.moc_mthr_map = HealpixMap(
+                data=icat[self.grouping]['mthr_moc_map'][:],
+                uniq=icat[self.grouping]['uniq_moc_map'][:]
+            )
+            self.z_grid = icat[self.grouping]['z_grid'][:]
+            filled_pixels = icat[self.grouping]['mthr_filled_pixels_healpy'][:]
+            # Saves an array that indicates the filled healpy pixels to which pixel label they correspond
+            moc_pixels = icat[self.grouping]['mthr_filled_pixels_healpy_to_moc_labels'][:]
+            
+        # That indentifies the index of the pixels on the mthr map in sorted order
+        self.sky_grid = np.arange(0,len(self.moc_mthr_map.data),1).astype(int)
+        # Sky averaged in-catalog part
+        sr_areas = self.moc_mthr_map.pixarea(self.sky_grid).value
+        dNgal_dzdOm_vals = []
+        bg_vals = []
+        loaded_sch = False
+        for pix in tqdm(self.sky_grid,desc='Initializing Schecter'):
+            idx = np.where(moc_pixels == pix)[0]
+            if len(idx) == 0:
+                continue
+            else:
+                with h5py.File(os.path.join(outfolder,'pixel_{:d}.hdf5'.format(filled_pixels[idx[0]]))) as pcat:
+                    band = pcat[self.grouping][self.subgrouping].attrs['band']
+                    epsilon = pcat[self.grouping][self.subgrouping].attrs['epsilon']
+                    self.band = band
+                    self.epsilon = epsilon
+                    self.calc_kcorr=kcorr(band)
+                    self.sch_fun=galaxy_MF(band=band)
+                    self.sch_fun.build_effective_number_density_interpolant(epsilon)
+                    # Initialize a cosmology with zmax at double the distance
+                    cosmology_proxy = astropycosmology(zmax=self.z_grid[-1]*2)
+                    cosmology_proxy.build_cosmology(Planck15)
+                    self.sch_fun.build_MF(cosmology_proxy)
+                    dl_proxy=cosmology_proxy.z2dl(self.z_grid)
+                    loaded_sch = True
+            if loaded_sch:
+                break
+
+        for pix in tqdm(self.sky_grid,desc='Bulding sky grid'):
+            idx = np.where(moc_pixels == pix)[0]
+            # We normalise the empty catalogue on the native icarogw redshift grid
+            empty_catalog_normalized = cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+            # Normalised in redshift and in the pixel
+            empty_catalog_normalized/=np.trapezoid(empty_catalog_normalized,self.z_grid)
+    
+            if len(idx) == 0:
+                # Empty pixel: fill with zeros and background
+                dNgal_dzdOm_vals.append(np.zeros_like(self.z_grid))
+                bg_vals.append(empty_catalog_normalized)
+            else:
+                # Populated pixel: load interpolant
+                pixel_file = os.path.join(outfolder, f'pixel_{filled_pixels[idx[0]]}.hdf5')
+                with h5py.File(pixel_file) as pcat:
+                    Mthr_array = self.calc_Mthr(
+                        self.z_grid,
+                        pix*np.ones_like(self.z_grid, dtype=int),
+                        cosmology_proxy,
+                        dl=dl_proxy
+                    )
+
+                    # Make us blind below zsat
+                    if self.zsat is not None:
+                        Mthr_array[self.z_grid<self.zsat]=-np.inf
+                    
+                    if self.msat is None:
+                        # Fraction of galaxies outside the catalog
+                        # As function of redshift
+                        fraction_out = self.sch_fun.background_effective_galaxy_density(Mthr_array, self.z_grid) \
+                        /self.sch_fun.background_effective_galaxy_density(-np.inf*np.ones_like(Mthr_array), self.z_grid)
+                    else:
+                        Msat_array = m2M(np.array([self.msat]), cosmology_proxy.z2dl(self.z_grid), 0)
+                        # Fraction out of the catalog
+                        fraction_out = self.sch_fun.background_effective_galaxy_density(Mthr_array, self.z_grid,Msat_array) \
+                        /self.sch_fun.background_effective_galaxy_density(-np.inf*np.ones_like(Mthr_array),self.z_grid)
+                       
+                    Ngal_sr = np.trapezoid(pcat[self.grouping][self.subgrouping]['vals_interpolant'][:],self.z_grid)
+                    
+                    fraction_galaxies_in = 1-np.trapezoid(fraction_out*empty_catalog_normalized,self.z_grid)
+                    # print('Fraction galaxies in', fraction_galaxies_in)
+                    
+                    # we add the correction factor
+                    bg_vals.append(fraction_out*empty_catalog_normalized)
+                    # Normalized to the fraction of galaxies in
+                    dNgal_dzdOm_vals.append((fraction_galaxies_in/Ngal_sr)*pcat[self.grouping][self.subgrouping]['vals_interpolant'][:])
+                    # print('Integral in-part',np.trapezoid((fraction_galaxies_in/Ngal_sr)*pcat[self.grouping][self.subgrouping]['vals_interpolant'][:],self.z_grid))
+                    # print('Integra out-part',np.trapezoid(fraction_out*empty_catalog_normalized,self.z_grid))
+    
+        # --- Save results as arrays ---
+        self.dNgal_dzdOm_vals = np.column_stack(dNgal_dzdOm_vals)
+        self.bg_vals = np.column_stack(bg_vals)
+
+    def make_me_empty(self):
+        self.moc_mthr_map._data = -np.inf*np.ones_like(self.moc_mthr_map._data)
+        self.dNgal_dzdOm_vals = np.zeros_like(self.dNgal_dzdOm_vals)
+        self.dNgal_dzdOm_vals_av = np.zeros_like(self.dNgal_dzdOm_vals_av)
+        cosmology_proxy = astropycosmology(zmax=self.z_grid[-1]*2)
+        cosmology_proxy.build_cosmology(Planck15)
+        self.sch_fun.build_MF(cosmology_proxy)
+        self.bg_vals_av = cosmology_proxy.dVc_by_dzdOmega_at_z(self.z_grid)
+        self.bg_vals_av/=np.trapezoid(self.bg_vals_av,self.z_grid)
+        
+    def save_to_hdf5_file(self):
+
+        """
+        Saves the interpolants and everything needed in a single HDF5 file.
+        Overwrites existing datasets if they exist.
+        """
+    
+        with h5py.File(self.outfile, 'a') as icat:
+            # Ensure subgroup exists
+            subgroup = icat[self.grouping].require_group(self.subgrouping)
+    
+            # Update attributes
+            subgroup.attrs['epsilon'] = self.epsilon
+            subgroup.attrs['band'] = self.band
+            subgroup.attrs['gwcosmo-correction'] = True
+    
+            # Delete datasets if they exist
+            for dset_name in ['vals_interpolant', 'bg_vals_interpolant']:
+                if dset_name in subgroup:
+                    del subgroup[dset_name]
+    
+            # Create new datasets
+            subgroup.create_dataset('vals_interpolant', data=self.dNgal_dzdOm_vals)
+            subgroup.create_dataset('bg_vals_interpolant', data=self.bg_vals)
+
+
+    def load_from_hdf5_file(self):
+        '''
+        Load the catalog and everything needed
+        '''
+        
+        with h5py.File(self.outfile,'r') as icat:
+            try:
+                flag = icat[self.grouping][self.subgrouping].attrs['gwcosmo-correction']
+                if not flag:
+                    raise ValueError('This is not a gwcosmo corrected file')
+            except:
+                raise ValueError('This is not a gwcosmo corrected file')
+                
+            self.moc_mthr_map = HealpixMap(data=icat[self.grouping]['mthr_moc_map'][:],uniq=icat[self.grouping]['uniq_moc_map'][:])
+            self.z_grid = icat[self.grouping]['z_grid'][:]
+            self.band = icat[self.grouping][self.subgrouping].attrs['band']
+            try:
+                self.LLstarcut = icat[self.grouping][self.subgrouping].attrs['LLstarcut']
+            except:
+                self.LLstarcut = None
+            self.epsilon = icat[self.grouping][self.subgrouping].attrs['epsilon']
+            self.dNgal_dzdOm_vals = icat[self.grouping][self.subgrouping]['vals_interpolant'][:]
+            self.bg_vals = icat[self.grouping][self.subgrouping]['bg_vals_interpolant'][:]
+         
+        self.calc_kcorr=kcorr(self.band)
+        self.sch_fun=galaxy_MF(band=self.band,LLstarcut = self.LLstarcut)
+        self.sch_fun.build_effective_number_density_interpolant(self.epsilon)           
+        # Sorted uniq grid
+        self.sky_grid = np.arange(0,len(self.moc_mthr_map.data),1).astype(int)
+
+        # Sky averaged in-catalog part
+        sr_areas = self.moc_mthr_map.pixarea(self.sky_grid).value
+        print(self.dNgal_dzdOm_vals.shape,sr_areas.shape)
+        self.dNgal_dzdOm_vals_av = np.sum(self.dNgal_dzdOm_vals * sr_areas, axis=1) / np.sum(sr_areas)
+        self.bg_vals_av = np.sum(self.bg_vals * sr_areas, axis=1) / np.sum(sr_areas)
+        # Deleting as this is not necessary
+        del self.bg_vals
+
+    def get_NUNIQ_pixel(self,ra,dec):
+        '''
+        Gets the MOC map pixels from RA and dec
+
+        Parameters
+        ----------
+        ra, dec: np.array
+            Right Ascension and declination in radians
+
+        Returns
+        -------
+        uniq pixel of the MOC map
+        '''
+        return self.moc_mthr_map.ang2pix(np.pi/2-dec,ra) 
+
+    def calc_Mthr(self,z,radec_indices,cosmology,dl=None):
+        ''' 
+        This function returns the Absolute magnitude threshold calculated from the apparent magnitude threshold
+        
+        Parameters
+        ----------
+        z: xp.array 
+            Redshift
+        radec_indices: xp.array
+            Healpy indices
+        cosmology: class 
+            cosmology class
+        dl: xp.array
+            dl values already calculated
+        
+        Returns
+        -------
+        Mthr: xp.array
+            Apparent magnitude threshold
+        '''
+        
+        # RADEC insidec must be in moc map
+
+        if dl is None:
+            dl=cosmology.z2dl(z)
+        
+        mthr_arrays=self.moc_mthr_map[radec_indices]
+        xp = get_module_array(mthr_arrays)
+        # Once the K-corrections are taken into account in the construction of the 
+        # LOS prior we do not need to account them anymore
+        return m2M(mthr_arrays,dl, xp.zeros_like(dl))
+
+    def effective_galaxy_number_interpolant(self,z,skypos,cosmology,average=False):
+        '''
+        Returns an evaluation of dNgal/dzdOmega, it requires `calc_dN_by_dzdOmega_interpolant` to be called first.
+        It needs the schecter function to be updated
+        
+        Parameters
+        ----------
+        z: xp.array
+            Redshift array
+        skypos: xp.array
+            Array containing the healpix indeces where to evaluate the interpolant
+        cosmology: class
+            cosmology class to use for the computations, cosmology must be background cosmology, not MOD GRAVITY
+        average: bool
+            Use the sky averaged differential of effective number of galaxies in each pixel
+        '''
+        zsat = self.zsat
+        msat= self.msat
+        xp=get_module_array(z)
+        sx=get_module_array_scipy(z)
+       
+        originshape=z.shape
+        z=z.flatten()
+        skypos=skypos.flatten()
+        # This is the EM dl, it corresponds to GW if not mod gravity
+        dl=cosmology.z2dl(z)
+        dl=dl.flatten()
+        
+        z_grid = self.z_grid
+        if zsat is None:
+            zsat_eff = z_grid[0]
+        else:
+            zsat_eff = max(zsat, z_grid[0])
+            
+        dNgal_dzdOm_vals = self.dNgal_dzdOm_vals
+        pixel_grid = self.sky_grid
+    
+        Mthr_array=self.calc_Mthr(z,skypos,cosmology,dl=dl)
+        
+        # Baiscally tells that if you are above the maximum interpolation range or below, you detect nothing
+        # By definition
+        idx_out = (z>z_grid[-1]) | (z < zsat_eff)
+        Mthr_array[idx_out]=-xp.inf
+
+        
+        mask_no_cat = z < zsat_eff
+
+        # By construction this is normalized in z_grid
+        empty_norm_factor = xp.trapezoid(cosmology.dVc_by_dzdOmega_at_z(self.z_grid),self.z_grid)
+        
+        if average:
+            # The zero is there to indicate that if you fall outside
+            # the interpolant is 0, as in the sky-dependent part
+            gcpart=xp.interp(z,z_grid,self.dNgal_dzdOm_vals_av,left=0.,right=0.)
+            # No observed catalog below zsat_eff
+            gcpart[mask_no_cat] = 0.0
+            
+            # If you are outside the redshift interpolantion range, the values are replaced later
+            bgpart=xp.interp(z,z_grid,self.bg_vals_av,left=self.bg_vals_av[0],right=self.bg_vals_av[-1])
+
+            # the values outside the interpolantion range have a backround given by the out-of-catalog
+            if xp.any(idx_out):
+                bgpart[idx_out] = cosmology.dVc_by_dzdOmega_at_z(z[idx_out])/empty_norm_factor
+       
+        else:
+            gcpart=sx.interpolate.interpn((z_grid,pixel_grid),dNgal_dzdOm_vals,xp.column_stack([z,skypos]),bounds_error=False,
+                                fill_value=0.,method='linear') # If a posterior samples fall outside, then you return 0
+            # No observed catalog below zsat_eff
+            gcpart[mask_no_cat] = 0.0
+            
+            # The values outside interpolation range have an out-of-catalog given by the full completeness correction
+            if msat is None:
+                fraction_out = self.sch_fun.background_effective_galaxy_density(Mthr_array,z)/self.sch_fun.background_effective_galaxy_density(-xp.inf*xp.ones_like(z),z)
+                bgpart=fraction_out*(cosmology.dVc_by_dzdOmega_at_z(z)/empty_norm_factor)
+            else:
+                Msat_array = m2M(xp.array([msat]), cosmology.z2dl(z), 0)
+                fraction_out = xp.where(idx_out, self.sch_fun.background_effective_galaxy_density(Mthr_array,z), self.sch_fun.background_effective_galaxy_density(Mthr_array,z, Msat_array))/self.sch_fun.background_effective_galaxy_density(-xp.inf*xp.ones_like(z),z)
+                bgpart = fraction_out*(cosmology.dVc_by_dzdOmega_at_z(z)/empty_norm_factor)
+        
+        return gcpart.reshape(originshape),bgpart.reshape(originshape)
+        
+    def check_differential_effective_galaxies(self,z,radec_indices_list,cosmology):
+        '''
+        This method checks the comoving volume distribution built from the catalog. It is basically a complementary check to the galaxy schecther function
+        distribution
+        
+        Parameters
+        ----------
+        z: np.array
+            Array of redshifts where to evaluate the effective galaxy density
+        radec_indices: np.array
+            Array of pixels on which you wish to average the galaxy density
+        cosmology: class
+            cosmology class to use
+            
+        Returns
+        -------
+        gcp: np.array
+            Effective galaxy density from the catalog
+        bgp: np.array
+            Effective galaxy density from the background correction
+        inco: np.array
+            Incompliteness array
+        fig: object
+            Handle to the figure object
+        ax: object
+            Handle to the axis object
+        '''
+        msat=self.msat
+        gcp,bgp,inco=np.zeros([len(z),len(radec_indices_list)]),np.zeros([len(z),len(radec_indices_list)]),np.zeros([len(z),len(radec_indices_list)])
+        
+        for i,skypos in enumerate(radec_indices_list):
+            gcp[:,i],bgp[:,i]=self.effective_galaxy_number_interpolant(z,skypos*np.ones_like(z).astype(int),cosmology)
+            Mthr_array=self.calc_Mthr(z,np.ones_like(z,dtype=int)*skypos,cosmology)
+            Mthr_array[z>self.z_grid[-1]]=-np.inf
+            if msat is None: 
+                inco[:,i]=self.sch_fun.background_effective_galaxy_density(Mthr_array,z)/self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf,z)
+            else:
+                Msat_array = m2M(np.array([msat]), cosmology.z2dl(z),0)
+                inco[:,i]=self.sch_fun.background_effective_galaxy_density(Mthr_array,z, Msat_array)/self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf,z, Msat=None)
+                
+            zsat_eff = self.zsat
+            if zsat_eff is not None:
+                inco[z < zsat_eff, i] = 1.0   # 1 - inco = 0
+            
+        fig,ax=plt.subplots(2,1,sharex=True)
+
+        # By construction this is normalized in z_grid
+        empty_norm_factor = np.trapezoid(cosmology.dVc_by_dzdOmega_at_z(self.z_grid),self.z_grid)
+        theo=cosmology.dVc_by_dzdOmega_at_z(z)/empty_norm_factor
+               
+        ax[0].fill_between(z,np.percentile(gcp,5,axis=1),np.percentile(gcp,95,axis=1),color='limegreen',alpha=0.2)
+        ax[0].plot(z,np.median(gcp,axis=1),label='Catalog part',color='limegreen',lw=2)
+        
+        ax[0].plot(z,np.median(bgp,axis=1),label='Background part',color='slateblue',lw=2)
+        ax[0].fill_between(z,np.percentile(bgp+gcp,5,axis=1),np.percentile(bgp+gcp,95,axis=1),
+                           color='tomato',alpha=0.2)
+        ax[0].plot(z,np.median(bgp+gcp,axis=1),label='Sum',color='tomato',lw=2)        
+        
+        ax[0].plot(z,theo,label='Theoretical',color='k',lw=2,ls='--')
+        ax[0].set_ylim([10,1e7])
+        
+        ax[0].legend()
+        
+        ax[0].set_yscale('log')
+                
+        ax[1].fill_between(z,np.percentile(1-inco,5,axis=1),np.percentile(1-inco,95,axis=1),color='dodgerblue',alpha=0.5)
+        ax[1].plot(z,np.median(1-inco,axis=1),label='Completeness',color='dodgerblue',lw=1)
+        ax[1].legend()
+        bkg_num = self.sch_fun.background_effective_galaxy_density(-np.ones_like(Mthr_array)*np.inf, z, Msat=None)
+        gal_num = self.sch_fun.background_effective_galaxy_density(Mthr_array, z, Msat_array if msat is not None else None)
+        return gcp,bgp,inco,fig,ax
+
+
+#############################################
+# A set of functions from gwcosmo below to query the gwcosmo 
+# galaxy catalogues
+ 
+def gwcosmo_get_offset(LOS_catalog):
+    '''
+    Returns the GW cosmo offset from the LOS file
+    
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+
+    Returns
+    -------
+    Offset
+    '''
+    diction = eval(LOS_catalog.attrs['opts'])
+    return diction["offset"]
+
+def gwcosmo_get_z_array(LOS_catalog):
+    '''
+    Returns the GWcosmo zgrid used for the file
+    
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+
+    Returns
+    -------
+    redshift grid
+    '''
+    return LOS_catalog['z_array'][:]
+
+def gwcosmo_get_array(LOS_catalog, arr_name):
+    '''
+    Returns the LOS redshift prior (including completeness correction) for a given pixel
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+    arr_name: integer
+        GWcosmo pixel
+
+    Returns
+    -------
+    LOS values: np.array
+    '''
+    offset = gwcosmo_get_offset(LOS_catalog)
+
+    arr = LOS_catalog[str(arr_name)][:]
+    arr = np.exp(arr)
+    arr -= offset
+
+    return arr
+
+def gwcosmo_get_empty_catalog(LOS_catalog):
+    '''
+    Gets the empty catalog LOS prior
+    
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+
+    Returns
+    -------
+    Empty catalog LOS prior
+    '''
+    return gwcosmo_get_array(LOS_catalog, "empty_catalogue")
+
+def gwcosmo_get_zprior_full_sky(LOS_catalog):
+    '''
+    Gets the sky-averaged LOS prior (including completeness corrections)
+    
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+
+    Returns
+    -------
+    Sky-averaged catalog LOS prior
+    '''
+    return gwcosmo_get_array(LOS_catalog, "combined_pixels")
+
+def gwcosmo_get_zprior(LOS_catalog, pixel_index):
+    '''
+    Get the empty catalog LOS prior
+
+    Parameters
+    ----------
+    LOS_catalog: str
+        String pointing to the GWcosmo hdf5 file
+    pixel_index: int
+        Pixel index for the sky direction
+
+    Returns
+    -------
+    Sky-wise LOS prior
+    '''
+    return gwcosmo_get_array(LOS_catalog, str(pixel_index))
+
+
+class gwcosmo_catalog(object):
+    '''
+    This is a class to host the GWcosmo catalog in a icarogw format
+    '''
+    def __init__(self,gwcosmo_file,nside,band,epsilon):
+        '''
+        Initialize the catalog
+        Parameters
+        ----------
+        gwcosmo_file: str
+            String pointing to the gwcosmo file
+        nside: int
+            nside used in gwcosmo to generate the catalog
+        band: str
+            EM band as implemente in the icarogw Schecter function
+        epsilon: float
+            Luminosity weight L^epsilon
+        '''
+        self.band = band
+        self.epsilon = epsilon
+        self.nside = nside
+        self.sch_fun=galaxy_MF(band=self.band)
+        # update the schecter function
+        self.sch_fun.build_effective_number_density_interpolant(self.epsilon)
+        self.sky_grid = np.arange(0,hp.nside2npix(nside),1).astype(int)
+        # Read the gwcosmo file and allocate redshift grid and LOS in matrices and arrays
+        with h5py.File(gwcosmo_file,'r') as gwcosmo:
+            # Redshift grid
+            self.z_grid = gwcosmo_get_z_array(gwcosmo)
+            # Empty cat LOS (array)
+            self.pz_empty = gwcosmo_get_empty_catalog(gwcosmo)
+            # Sky-averaged LOS (array)
+            self.dNgal_dzdOm_vals_av = gwcosmo_get_zprior_full_sky(gwcosmo)
+            # Matrix N_grid X N_pixels for the sky-wise LOS
+            self.dNgal_dzdOm_vals = []
+            for ipix in self.sky_grid:
+                self.dNgal_dzdOm_vals.append(gwcosmo_get_zprior(gwcosmo,ipix))
+        self.dNgal_dzdOm_vals = np.column_stack(self.dNgal_dzdOm_vals)
+        
+    def make_me_empty(self):
+        '''
+        Artificially makes the catalog empty
+        '''
+        self.dNgal_dzdOm_vals_av = self.pz_empty
+        self.dNgal_dzdOm_vals = np.column_stack([self.pz_empty for i in range(hp.nside2npix(self.nside))])
+        
+    def get_NUNIQ_pixel(self,ra,dec):
+        '''
+        Get the healpy index as if it was in gwcosmo
+        
+        Parameters
+        ----------
+        ra, dec: np.arrays of floats
+            Right ascension and declination in rad
+
+        Returns
+        -------
+        Healpy index according to gwcosmo ordering
+        '''
+        return hp.ang2pix(self.nside,np.pi/2-dec,ra,nest=True) 
+
+    def effective_galaxy_number_interpolant(self,z,skypos,cosmology,dl=None,average=False): 
+        '''
+        Gets the LOS prior from GWcosmo
+        '''
+        xp=get_module_array(z)
+        sx=get_module_array_scipy(z)
+       
+        originshape=z.shape
+        z=z.flatten()
+        skypos=skypos.flatten()
+        
+        if dl is None:
+            dl=cosmology.z2dl(z)
+        dl=dl.flatten()
+        
+        z_grid = self.z_grid
+        dNgal_dzdOm_vals = self.dNgal_dzdOm_vals
+        pixel_grid = self.sky_grid
+        
+        if average:
+            gcpart=xp.interp(z,z_grid,self.dNgal_dzdOm_vals_av,left=0.,right=0.)
+            bgpart=xp.zeros_like(gcpart) # This is set to 0 as GWcosmo provides the total LOS          
+        else:
+            gcpart=sx.interpolate.interpn((z_grid,pixel_grid),dNgal_dzdOm_vals,xp.column_stack([z,skypos]),bounds_error=False,
+                                fill_value=0.,method='linear') 
+            bgpart=xp.zeros_like(gcpart) # This is set to 0 as GWcosmo provides the total LOS           
+
+        return gcpart.reshape(originshape),bgpart.reshape(originshape)
+
+
+
+#############################################
+
 # ---------------------------------------------------------------------------------------
 
-# LVK Reviewed
+#the default k-corrections used in gwcosmo, and they depend on the g-r color and redshift
+def calc_kcorr_chil_r(z, gr_color):
+    x, y = z, gr_color
+    p10, p11, p12, p13, p20, p21, p22, p23, p30, p31, p32, p40, p41, p50 = \
+        [1.83285,-2.71446,4.97336,-3.66864,-19.7595,10.5033,18.8196,
+         6.07785,33.6059,-120.713,-49.299,144.371,216.453,-295.39]
+    return p10*x + p11*x*y + p12*x*y**2 + p13*x*y**3 + p20*x**2 + p21*y*x**2 + p22*(x**2)*(y**2) + p23*(x**2)*(y**3) + \
+        p30*x**3 + p31*y*x**3 + p32*(x**3)*(y**2) + p40*x**4 + p41*y*x**4 + p50*x**5
+
 class kcorr(object):
     def __init__(self,band):
         '''
@@ -729,10 +1588,14 @@ class kcorr(object):
             W1, K or bJ band. Others are not implemented
         '''
         self.band=band
-        if self.band not in ['W1-glade+','K-glade+','bJ-glade+','W1-upglade','g-upglade']:
+        if self.band not in ['W1-glade+','K-glade+','bJ-glade+','W1-upglade','g-upglade','r-upglade', 
+                             'vis-euclid', 'vis-euclid-evo','vis-q1-euclid', 'vis-q1-euclid-evo', 'y-euclid','h-euclid','j-euclid', 'y-euclid', 'r-DES', 'r-DELVE']:
             raise ValueError('Band not known please use either {:s}'.format(' '.join(['W1-glade+','K-glade+','bJ-glade+',
-                                                                                     'W1-upglade','g-upglade'])))
-    def __call__(self,z):
+                                                                                     'W1-upglade','g-upglade','r-upglade',
+                                                                                      'vis-euclid', 'vis-q1-euclid','vis-euclid-evo','vis-q1-euclid-evo','y-euclid',
+                                                                                      'h-euclid',
+                                                                                      'j-euclid', 'y-euclid', 'r-DES', 'r-DELVE'])))
+    def __call__(self,z, k0 = None, dkbydz=None, z0 = None, gr_color=None):
         '''
         Evaluates the K-corrections at a given redshift, See Eq. 2 of https://arxiv.org/abs/astro-ph/0210394
         
@@ -740,7 +1603,13 @@ class kcorr(object):
         ----------
         z: xp.array
             Redshift
-        
+        k0: xp.array
+            Array of K-corrections computed for a z0 (only used with upglade)
+        dkbydz: xp.array
+            Array of K-corrections derivatives
+        z0: xp.array
+            Redshift at which the K-correction is computed
+            
         Returns
         -------
         k_corrections: xp.array
@@ -754,12 +1623,16 @@ class kcorr(object):
             to_ret[z>0.3]=-6.0*xp.log10(1+0.3)
             k_corr=-6.0*xp.log10(1+z)
         elif self.band == 'bJ-glade+':
-            # Fig 5 caption from https://arxiv.org/pdf/astro-ph/0111011.pdf
+            # Fig 8 caption from https://arxiv.org/pdf/astro-ph/0111011.pdf
             # Note that these corrections also includes evolution corrections
-            k_corr=(z+6*xp.power(z,2.))/(1+15.*xp.power(z,3.))
-        elif (self.band == 'W1-upglade') | (self.band == 'g-upglade'):
-            # In upglade k-corrections are already applied
-            k_corr = xp.zeros_like(z) 
+            k_corr=(z+6*xp.power(z,2.))/(1+20.*xp.power(z,3.))
+        elif (self.band == 'W1-upglade') | (self.band == 'g-upglade') | (self.band == 'r-upglade'):
+            k_corr = k0+dkbydz*(z-z0)
+        elif self.band == 'r-DES' or self.band== 'r-DELVE':
+            k_corr= calc_kcorr_chil_r(z, gr_color)
+        elif self.band in ('j-euclid', 'y-euclid', 'h-euclid', 'vis-euclid', 'vis-q1-euclid', 'vis-euclid-evo', 'vis-q1-euclid-evo'):
+            #no correction for euclid bands
+            k_corr = xp.zeros_like(z)
         return k_corr
 
 # LVK Reviewed
@@ -781,7 +1654,7 @@ def user_normal(x,mu,sigma):
     return xp.power(2*xp.pi*(sigma**2),-0.5)*xp.exp(-0.5*xp.power((x-mu)/sigma,2.))
 
 # LVK Reviewed
-def EM_likelihood_prior_differential_volume(z,zobs,sigmaz,cosmology,Numsigma=1.,ptype='uniform'):
+def EM_likelihood_prior_differential_volume(z,zobs,sigmaz,cosmology,Numsigma=3.,ptype='uniform'):
     ''' 
     A utility function meant only for this module. Calculates the EM likelihood in redshift times a uniform in comoving volume prior
     
@@ -860,7 +1733,7 @@ def EM_likelihood_prior_differential_volume(z,zobs,sigmaz,cosmology,Numsigma=1.,
 
     return prior_eval
     
-# LVK Reviewed
+# LVK Reviewed DEPRECATED
 class galaxy_catalog(object):
     '''
     A class to handle galaxy catalogs. This class creates a hdf5 file containing all the necessary informations.
@@ -1271,7 +2144,7 @@ class galaxy_catalog(object):
         dl=dl.flatten()
         
         if isinstance(self.mthr_map_cpu, str):
-            return xp.zeros(len(z)).reshape(originshape), (self.sch_fun.background_effective_galaxy_density(-xp.inf*xp.ones_like(z))*cosmology.dVc_by_dzdOmega_at_z(z)).reshape(originshape)
+            return xp.zeros(len(z)).reshape(originshape), (self.sch_fun.background_effective_galaxy_density(-xp.inf*xp.ones_like(z), Msat=None)*cosmology.dVc_by_dzdOmega_at_z(z)).reshape(originshape)
         
         if iscupy(z):
             z_grid = self.z_grid_gpu
@@ -1363,7 +2236,7 @@ class galaxy_catalog(object):
         return gcp,bgp,inco,fig,ax
 
 
-# LVK Reviewed    
+# LVK Reviewed DEPRECATED  
 class galaxy_MF_dep(object):
     def __init__(self,band=None,Mmin=None,Mmax=None,Mstar=None,alpha=None,phistar=None):
         '''
